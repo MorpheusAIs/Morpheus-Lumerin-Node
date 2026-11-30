@@ -3165,6 +3165,24 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check release actor role
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          # Publishing a release needs the maintain or admin role on this repository.
+          for user in "$ACTOR" "$TRIGGERING_ACTOR"; do
+            role=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${user}/permission" --jq '.role_name') || role=""
+            case "$role" in
+              admin|maintain) ;;
+              *)
+                echo "::error::Publishing a release needs the maintain or admin role; ${user} has '${role:-none}'."
+                exit 1
+                ;;
+            esac
+          done
+
       - name: Clone
         id: checkout
         uses: actions/checkout@v6
