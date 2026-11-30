@@ -1,0 +1,35 @@
+# Runs Hardhat compile and the full contract test suite
+# on pushes to the dev branch that change files under smart-contracts/
+# or this workflow file itself.
+name: Contracts
+on:
+  push:
+    branches:
+      - dev
+    paths:
+      - 'smart-contracts/**'
+      - '.github/workflows/contracts.yml'
+permissions:
+  contents: read
+concurrency:
+  group: contracts-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: smart-contracts
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: yarn
+          cache-dependency-path: smart-contracts/yarn.lock
+      - run: yarn install --frozen-lockfile
+      - run: yarn compile
+      - run: yarn test
