@@ -3162,6 +3162,8 @@ jobs:
       - UI-Windows-avx2-x64
 
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Clone
         id: checkout
