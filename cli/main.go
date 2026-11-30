@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
 	"math/big"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	chat "github.com/MorpheusAIs/Morpheus-Lumerin-Node/cli/chat"
@@ -19,16 +21,69 @@ import (
 
 const httpErrorMessage string = "internal error: %v; http status: %v"
 
+// bidFetchWorkers bounds how many bid lookups are in flight at once while the
+// model picker loads.
+//
+// The marketplace carries 500+ models and each one costs a request, so running
+// them one at a time took minutes. Firing all of them at once instead would
+// overwhelm the shared public RPCs the router proxies to -- the same throttling
+// that makes those lookups slow in the first place. Eight cuts the wall time by
+// roughly an order of magnitude while staying polite to the endpoint.
+const bidFetchWorkers = 8
+
+// liveBids returns the bids from a /blockchain/models/{id}/bids response that
+// have not been deleted. A deleted bid carries a nonzero deletion timestamp.
+func liveBids(bids map[string]interface{}) []interface{} {
+	raw, ok := bids["bids"].([]interface{})
+	if !ok {
+		return nil
+	}
+	live := make([]interface{}, 0, len(raw))
+	for _, item := range raw {
+		bid, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		// Compared as text because the field has been seen as both a JSON
+		// string and a number, and an absent value must not count as live.
+		if fmt.Sprint(bid["DeletedAt"]) != "0" {
+			continue
+		}
+		live = append(live, bid)
+	}
+	return live
+}
+
 func main() {
 
-	apiClient, err := client.NewApiGatewayClientFromEnv(os.Getenv)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	actions := NewActions(apiClient)
+	// The API client is built in Before, not here. Building it up front made
+	// every invocation depend on a reachable router and a readable cookie --
+	// including `mor-cli --help`, `mor-cli help <command>`, `--version` and a
+	// mistyped command name. A new user whose node was not running got a
+	// cookie error instead of the usage text, with no way to discover the
+	// commands at all.
+	//
+	// urfave/cli runs Before only when it is about to execute a command, so
+	// help and version output no longer need a router.
+	actions := NewActions(nil)
 	app := &cli.App{
 		Usage: "A client to call the Morpheus Lumerin API",
+		Before: func(cCtx *cli.Context) error {
+			// The --help and --version flags short-circuit before Before runs,
+			// but the `help` command does reach it, so exempt it explicitly:
+			// `mor-cli help chat` is exactly what someone types when they do
+			// not yet have a node running.
+			switch cCtx.Args().First() {
+			case "help", "h":
+				return nil
+			}
+			apiClient, err := client.NewApiGatewayClientFromEnv(os.Getenv)
+			if err != nil {
+				return err
+			}
+			actions.client = apiClient
+			return nil
+		},
 		Commands: []*cli.Command{
 			{
 				Name:    "healthcheck",
@@ -89,6 +144,15 @@ func main() {
 						Required: false,
 						Value:    chatCommon.DefaultSessionDuration,
 						Usage:    "session length in seconds; opening a session escrows stake for the whole duration up front",
+					},
+					&cli.StringFlag{
+						Name:     "models-source",
+						Required: false,
+						Value:    defaultModelSource,
+						Usage: "where to load the model list from: router (the chain, the default), " +
+							"or a published active.mor.org view -- gateway (tested and openable), " +
+							"active (the polled working set) or all (includes failures). " +
+							"A view that is stale or unreachable falls back to router",
 					},
 				},
 			},
@@ -259,10 +323,14 @@ func main() {
 
 type actions struct {
 	client *client.ApiGatewayClient
+	// feedBase is where --models-source fetches the published catalogue from.
+	// Empty means defaultModelsFeedBase; MODELS_FEED_URL overrides it, which is
+	// how a mirror is pointed at and how tests reach a local server.
+	feedBase string
 }
 
 func NewActions(c *client.ApiGatewayClient) *actions {
-	return &actions{client: c}
+	return &actions{client: c, feedBase: os.Getenv("MODELS_FEED_URL")}
 }
 
 func (a *actions) setupWallet(cCtx *cli.Context) error {
@@ -323,41 +391,16 @@ func (a *actions) startRemoteChat(cCtx *cli.Context) error {
 
 	var options *chatCommon.Options
 
-	if sessionId == "" {
-		fmt.Println("Loading remote models...")
-		models, err := a.client.GetAllModels(cCtx.Context)
+	source := cCtx.String("models-source")
+	if !modelSourceValid(source) {
+		return fmt.Errorf("unknown --models-source %q: use %s, %s, %s or %s",
+			source, modelSourceRouter, modelSourceGateway, modelSourceActive, modelSourceAll)
+	}
 
+	if sessionId == "" {
+		resultModels, err := a.loadModels(cCtx.Context, source)
 		if err != nil {
 			return err
-		}
-
-		var resultModels []interface{}
-		for _, item := range models["models"].([]interface{}) {
-			model := item.(map[string]interface{})
-			if model["DeletedAt"] != nil {
-				continue
-			}
-
-			modelId := model["Id"].(string)
-			bids, err := a.client.GetBidsByModelAgent(cCtx.Context, modelId, "0", "100")
-			if err != nil {
-				return err
-			}
-
-			var resultBids []interface{}
-			for _, item := range bids["bids"].([]interface{}) {
-				bid := item.(map[string]interface{})
-				if bid["DeletedAt"] != "0" {
-					continue
-				}
-				resultBids = append(resultBids, bid)
-			}
-
-			if len(resultBids) == 0 {
-				continue
-			}
-			model["bids"] = resultBids
-			resultModels = append(resultModels, model)
 		}
 
 		options = &chatCommon.Options{
@@ -378,6 +421,122 @@ func (a *actions) startRemoteChat(cCtx *cli.Context) error {
 	chat.Run(options)
 
 	return nil
+}
+
+// loadModels returns the picker's catalogue from the requested source, falling
+// back to the router whenever a published view cannot be used.
+//
+// The fallback is automatic, as it has to be -- a stalled generator goes quiet
+// rather than loud, and the published JSON still parses perfectly while the
+// prices in it go old. It is deliberately not silent: someone who asked for the
+// fast path and then waited out the chain walk instead deserves to be told why.
+func (a *actions) loadModels(ctx context.Context, source string) ([]interface{}, error) {
+	if source != modelSourceRouter {
+		models, err := a.loadModelsFromFeed(ctx, source)
+		if err == nil {
+			return models, nil
+		}
+		fmt.Printf("Could not use the %s model list (%v); falling back to the router.\n", source, err)
+	}
+
+	fmt.Println("Loading remote models...")
+	return a.loadModelsWithBids(ctx)
+}
+
+// loadModelsWithBids returns the marketplace models that currently have at
+// least one live bid, each carrying its bids under the "bids" key, in
+// catalogue order.
+//
+// It is separate from startRemoteChat so the loading can be tested: that
+// function ends by handing control to the full-screen chat program.
+func (a *actions) loadModelsWithBids(ctx context.Context) ([]interface{}, error) {
+	models, err := a.client.GetAllModels(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	rawModels, ok := models["models"].([]interface{})
+	if !ok {
+		return nil, fmt.Errorf("unexpected /blockchain/models response: no models array")
+	}
+
+	// Collect the models worth asking about, keeping catalogue order so the
+	// picker list is stable between runs.
+	candidates := make([]map[string]interface{}, 0, len(rawModels))
+	for _, item := range rawModels {
+		model, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		// The router reports model deletion as IsDeleted. This filter
+		// previously read DeletedAt, a field the API no longer returns, so it
+		// matched nothing and deleted models were offered for sessions.
+		if deleted, _ := model["IsDeleted"].(bool); deleted {
+			continue
+		}
+		if _, ok := model["Id"].(string); !ok {
+			continue
+		}
+		candidates = append(candidates, model)
+	}
+
+	// Fetch each model's bids concurrently. One request per model, run
+	// serially, took minutes against mainnet's 500+ models, and a single
+	// failure aborted the whole command. Results are indexed by position so
+	// catalogue order survives the concurrency.
+	bidsFor := make([][]interface{}, len(candidates))
+	bidErrs := make([]error, len(candidates))
+	sem := make(chan struct{}, bidFetchWorkers)
+	var wg sync.WaitGroup
+
+	for i, model := range candidates {
+		wg.Add(1)
+		go func(i int, modelID string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			bids, err := a.client.GetBidsByModelAgent(ctx, modelID, "0", "100")
+			if err != nil {
+				bidErrs[i] = err
+				return
+			}
+			bidsFor[i] = liveBids(bids)
+		}(i, model["Id"].(string))
+	}
+	wg.Wait()
+
+	var resultModels []interface{}
+	failed := 0
+	for i, model := range candidates {
+		if bidErrs[i] != nil {
+			// Skip the model rather than failing the command: with a shared
+			// public RPC behind the router, one timeout should not cost the
+			// user the whole catalogue.
+			failed++
+			continue
+		}
+		if len(bidsFor[i]) == 0 {
+			continue
+		}
+		model["bids"] = bidsFor[i]
+		resultModels = append(resultModels, model)
+	}
+
+	if len(resultModels) == 0 {
+		if failed > 0 {
+			return nil, fmt.Errorf("no models with active bids: all %d of %d bid lookups failed", failed, len(candidates))
+		}
+		return nil, fmt.Errorf("no models with active bids are currently available")
+	}
+
+	fmt.Printf("Loaded %d of %d models with active bids", len(resultModels), len(candidates))
+	if failed > 0 {
+		fmt.Printf(" (%d bid lookup(s) failed and were skipped)", failed)
+	}
+	fmt.Println()
+
+	return resultModels, nil
 }
 
 func (a *actions) getAllowance(cCtx *cli.Context) error {
@@ -614,6 +773,26 @@ func (a *actions) openBlockchainSession(cCtx *cli.Context) error {
 	return nil
 }
 
+// formatSessionListItem renders one session for `listBlockchainSession`.
+//
+// The model id used to be printed under the label "provider", while the
+// provider address -- which the response carries and the struct already
+// decodes -- was never shown at all. Reading the output, you could not tell
+// which provider served a session, and the value labelled as the provider was
+// really the model.
+func formatSessionListItem(item client.SessionListItem, now time.Time) string {
+	var b strings.Builder
+
+	fmt.Fprintf(&b, "\n Session:  %s\n", item.Session)
+	fmt.Fprintf(&b, "\t- model:    %s\n", item.ModelORAgent)
+	fmt.Fprintf(&b, "\t- provider: %s\n", item.Provider)
+	fmt.Fprintf(&b, "\t- price per second: %d\n", item.PricePerSecond)
+	fmt.Fprintf(&b, "\t- closed: %t\n", item.CloseoutReceipt != "")
+	fmt.Fprintf(&b, "\t- expired: %t\n", item.EndsAt < uint64(now.Unix()))
+
+	return b.String()
+}
+
 func (a *actions) listBlockchainSessions(cCtx *cli.Context) error {
 	userAddress := cCtx.String("user")
 	providerAddress := cCtx.String("provider")
@@ -640,19 +819,7 @@ func (a *actions) listBlockchainSessions(cCtx *cli.Context) error {
 	}
 
 	for _, item := range sessions {
-		var isActive bool
-		if item.CloseoutReceipt != "" {
-			isActive = false
-		} else {
-			isActive = true
-		}
-
-		fmt.Println("\n", "Session: ", item.Session)
-		fmt.Println("\t- provider: ", item.ModelORAgent)
-		fmt.Println("\t- price per second: ", item.PricePerSecond)
-		fmt.Println("\t- closed: ", !isActive)
-		fmt.Println("\t- expired: ", item.EndsAt < uint64(time.Now().Unix()))
-
+		fmt.Print(formatSessionListItem(item, time.Now()))
 	}
 
 	return nil

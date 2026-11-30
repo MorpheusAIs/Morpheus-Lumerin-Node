@@ -1,4 +1,4 @@
-import { ipcRenderer, contextBridge } from 'electron'
+import { ipcRenderer, contextBridge, webUtils } from 'electron'
 
 const coworkChannels = {
   getApprovalPolicy: 'cowork:get-approval-policy',
@@ -88,6 +88,12 @@ const legacyIpcChannels = new Set([
   'claim-provider-funds',
   'synthesize-speech',
   'transcribe-audio',
+  'get-video-guide',
+  'quote-video-job',
+  'create-video-job',
+  'get-video-jobs',
+  'load-video-clip',
+  'save-video-clip',
   'get-transactions',
   'get-balances',
   'get-rates',
@@ -385,6 +391,12 @@ if (process.contextIsolated) {
       return ipcRenderer.invoke('open-external-url', url)
     }
 
+    // `File.path` was removed in Electron 32. Returns '' for a File that is
+    // not backed by a file on disk.
+    const getPathForFile = function (file: File): string {
+      return webUtils.getPathForFile(file)
+    }
+
     contextBridge.exposeInMainWorld('ipcRenderer', {
       send(eventName, payload) {
         if (!legacyIpcChannels.has(eventName)) throw new Error('Unsupported desktop IPC channel.')
@@ -414,6 +426,7 @@ if (process.contextIsolated) {
     })
 
     contextBridge.exposeInMainWorld('openLink', openLink)
+    contextBridge.exposeInMainWorld('getPathForFile', getPathForFile)
     contextBridge.exposeInMainWorld('getAppVersion', getAppVersion)
     contextBridge.exposeInMainWorld('copyToClipboard', copyToClipboard)
     contextBridge.exposeInMainWorld('cowork', cowork)

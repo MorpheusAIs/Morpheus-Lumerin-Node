@@ -17,6 +17,10 @@ module.exports.main = async function main({ github, context, core }) {
   }
 
   if (context.payload.action === 'closed' && pr.merged) {
+    // Body Refs are authoritative. Commit messages may also carry Refs for a
+    // single-commit fix, but retargeted PRs (Dependabot cut from main → base
+    // dev) expose every promote/Release commit between the branches — those
+    // messages contain historical Refs and must not be treated as new work.
     const refs = new Set(refsIn(body))
     const commits = await github.paginate(github.rest.pulls.listCommits, {
       owner,
@@ -25,7 +29,9 @@ module.exports.main = async function main({ github, context, core }) {
       per_page: 100,
     })
     for (const commit of commits) {
-      for (const n of refsIn(commit.commit.message || '')) refs.add(n)
+      const message = commit.commit.message || ''
+      if (isPromoteOrReleaseMessage(message)) continue
+      for (const n of refsIn(message)) refs.add(n)
     }
     const status = base === 'main' ? 'Shipped' : base === 'test' ? 'On Test' : base === 'dev' ? 'On Dev' : null
     for (const n of refs) {
@@ -39,19 +45,15 @@ module.exports.main = async function main({ github, context, core }) {
           state_reason: 'completed',
         }))
       } else {
+        // Never reopen. Closed usually means already shipped on main; reopening
+        // when old Refs ride along in a retargeted PR's commit list was a bug.
+        const issue = await quietly(core, n, () => github.rest.issues.get({
+          owner,
+          repo,
+          issue_number: Number(n),
+        }))
+        if (!issue || issue.data.state === 'closed') continue
         await note(github, core, owner, repo, n, `Landed on \`${base}\` in #${pr.number}. The issue stays open until \`main\` deploys.`)
-        await quietly(core, n, async () => {
-          const issue = await github.rest.issues.get({ owner, repo, issue_number: Number(n) })
-          if (issue.data.state === 'closed') {
-            await github.rest.issues.update({
-              owner,
-              repo,
-              issue_number: Number(n),
-              state: 'open',
-              state_reason: 'reopened',
-            })
-          }
-        })
       }
       if (status) await setProjectStatus({ github, core, owner, repo, issueNumber: n, status })
     }
@@ -66,8 +68,23 @@ function refsIn(text) {
   return found
 }
 
+function isPromoteOrReleaseMessage(message) {
+  const first = (message || '').split('\n', 1)[0]
+  return /^(promote:|Release\b)/i.test(first)
+}
+
 async function syncNeedsIssueLabel({ github, context, owner, repo, pr, base, body, promote }) {
   if (promote || base !== 'dev') return
+  // Dependabot / dependency chore PRs are not expected to carry Refs #N.
+  if (isDependencyBotPr(pr)) {
+    await quietly(null, pr.number, () => github.rest.issues.removeLabel({
+      owner,
+      repo,
+      issue_number: pr.number,
+      name: 'needs-issue',
+    }))
+    return
+  }
   const linked = refsIn(body).length > 0 || /-\s*\[[xX]\]\s*No tracked issue/.test(body)
   if (linked) {
     await quietly(null, pr.number, () => github.rest.issues.removeLabel({
@@ -94,6 +111,13 @@ async function syncNeedsIssueLabel({ github, context, owner, repo, pr, base, bod
   }
 }
 
+function isDependencyBotPr(pr) {
+  const login = (pr.user && pr.user.login) || ''
+  if (login === 'dependabot[bot]' || login === 'dependabot') return true
+  const labels = (pr.labels || []).map((l) => (typeof l === 'string' ? l : l.name))
+  return labels.includes('dependencies')
+}
+
 async function note(github, core, owner, repo, issueNumber, body) {
   await quietly(core, issueNumber, () => github.rest.issues.createComment({
     owner,
@@ -105,10 +129,11 @@ async function note(github, core, owner, repo, issueNumber, body) {
 
 async function quietly(core, issueNumber, fn) {
   try {
-    await fn()
+    return await fn()
   } catch (err) {
     const message = `Issue #${issueNumber}: ${err.message}`
     if (core) core.warning(message)
+    return undefined
   }
 }
 

@@ -2,7 +2,7 @@
 
 A change is done when it is on `main` and production has deployed. The issue stays open through `dev` and `test`.
 
-Maintainers follow the full practice in the private repo `MorpheusAIs/MorpheusMaintainerContext`, file `.ai-docs/how-we-work.md`. This page is the local rules for this repository.
+Maintainers follow the full practice in the private repo `MorpheusAIs/Morpheus-Maintainer-Context`, file `.ai-docs/how-we-work.md`. This page is the local rules for this repository.
 
 ## Filing
 
@@ -33,7 +33,7 @@ When this work is part of an initiative, create the issue as a sub-issue of that
 ```shell
 gh issue create --repo MorpheusAIs/Morpheus-Lumerin-Node \
   --title "TITLE" --body "BODY" \
-  --parent https://github.com/MorpheusAIs/MorpheusMaintainerContext/issues/N
+  --parent https://github.com/MorpheusAIs/Morpheus-Maintainer-Context/issues/N
 ```
 
 ## Status
@@ -43,6 +43,8 @@ The public project **Morpheus work** holds issues from this repo. Status for thi
 Triage → Needs Info → Backlog → Ready → In Progress → On Dev → On Test → Shipped
 
 Shipped means the commit is on `main`. The workflow comments on the linked issue at each hop and closes it on `main`.
+
+`Refs #` on the **pull request body** are authoritative. Commit messages may also carry `Refs #` for a single-commit fix, but promote/Release commit messages are ignored so a retargeted Dependabot PR (branch cut from `main`, base changed to `dev`) cannot re-process historical Refs. Landing on `dev` or `test` never reopens a closed issue.
 
 ## Setup checklist
 
