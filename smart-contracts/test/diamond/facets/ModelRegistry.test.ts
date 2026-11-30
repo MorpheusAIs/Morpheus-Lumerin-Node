@@ -25,7 +25,7 @@ import {
   deployMORToken,
 } from '@/test/helpers/deployers';
 import { Reverter } from '@/test/helpers/reverter';
-import { setNextTime } from '@/utils/block-helper';
+import { getCurrentBlockTime, setNextTime } from '@/utils/block-helper';
 
 describe('ModelRegistry', () => {
   const reverter = new Reverter();
@@ -109,7 +109,8 @@ describe('ModelRegistry', () => {
 
   describe('#getModelIds', async () => {
     it('should set min stake', async () => {
-      await setNextTime(300);
+      const startTime = Number(await getCurrentBlockTime()) + 300;
+      await setNextTime(startTime);
       await modelRegistry
         .connect(SECOND)
         .modelRegister(SECOND, getHex(Buffer.from('1')), ipfsCID, 0, wei(100), 'name1', ['tag_1']);
@@ -131,7 +132,8 @@ describe('ModelRegistry', () => {
 
   describe('#modelRegister', async () => {
     it('should register a new model', async () => {
-      await setNextTime(300);
+      const startTime = Number(await getCurrentBlockTime()) + 300;
+      await setNextTime(startTime);
       await modelRegistry.connect(SECOND).modelRegister(SECOND, baseModelId, ipfsCID, 0, wei(100), 'name', ['tag_1']);
 
       const data = await modelRegistry.getModel(modelId);
@@ -141,7 +143,7 @@ describe('ModelRegistry', () => {
       expect(data.owner).to.eq(SECOND);
       expect(data.name).to.eq('name');
       expect(data.tags).deep.eq(['tag_1']);
-      expect(data.createdAt).to.eq(300);
+      expect(data.createdAt).to.eq(startTime);
       expect(data.isDeleted).to.eq(false);
       expect(await modelRegistry.getIsModelActive(modelId)).to.eq(true);
 
@@ -157,7 +159,9 @@ describe('ModelRegistry', () => {
         .connect(SECOND)
         .delegateContract(OWNER, providerRegistry, await providerRegistry.DELEGATION_RULES_MODEL(), true);
 
-      await setNextTime(300);
+      const startTime = Number(await getCurrentBlockTime()) + 300;
+
+      await setNextTime(startTime);
       await modelRegistry.connect(OWNER).modelRegister(SECOND, baseModelId, ipfsCID, 0, wei(100), 'name', ['tag_1']);
 
       const data = await modelRegistry.getModel(modelId);
@@ -167,7 +171,7 @@ describe('ModelRegistry', () => {
       expect(data.owner).to.eq(SECOND);
       expect(data.name).to.eq('name');
       expect(data.tags).deep.eq(['tag_1']);
-      expect(data.createdAt).to.eq(300);
+      expect(data.createdAt).to.eq(startTime);
       expect(data.isDeleted).to.eq(false);
       expect(await modelRegistry.getIsModelActive(modelId)).to.eq(true);
 
@@ -181,7 +185,9 @@ describe('ModelRegistry', () => {
     it('should add stake to existed model', async () => {
       const ipfsCID2 = getHex(Buffer.from('ipfs://ipfsaddress/2'));
 
-      await setNextTime(300);
+      const startTime = Number(await getCurrentBlockTime()) + 300;
+
+      await setNextTime(startTime);
       await modelRegistry.connect(SECOND).modelRegister(SECOND, baseModelId, ipfsCID, 0, wei(100), 'name', ['tag_1']);
       await modelRegistry
         .connect(SECOND)
@@ -194,7 +200,7 @@ describe('ModelRegistry', () => {
       expect(data.owner).to.eq(SECOND);
       expect(data.name).to.eq('name2');
       expect(data.tags).deep.eq(['tag_1', 'tag_2']);
-      expect(data.createdAt).to.eq(300);
+      expect(data.createdAt).to.eq(startTime);
       expect(data.isDeleted).to.eq(false);
       expect(await modelRegistry.getIsModelActive(modelId)).to.eq(true);
 
@@ -202,7 +208,8 @@ describe('ModelRegistry', () => {
       expect(await token.balanceOf(SECOND)).to.eq(wei(600));
     });
     it('should activate deregistered model', async () => {
-      await setNextTime(300);
+      const startTime = Number(await getCurrentBlockTime()) + 300;
+      await setNextTime(startTime);
       await modelRegistry.connect(SECOND).modelRegister(SECOND, baseModelId, ipfsCID, 0, wei(100), 'name', ['tag_1']);
       await modelRegistry.connect(SECOND).modelDeregister(modelId);
 
@@ -219,7 +226,7 @@ describe('ModelRegistry', () => {
       expect(data.owner).to.eq(SECOND);
       expect(data.name).to.eq('name3');
       expect(data.tags).deep.eq(['tag_3']);
-      expect(data.createdAt).to.eq(300);
+      expect(data.createdAt).to.eq(startTime);
       expect(data.isDeleted).to.eq(false);
       expect(await modelRegistry.getIsModelActive(modelId)).to.eq(true);
     });
@@ -245,7 +252,8 @@ describe('ModelRegistry', () => {
 
   describe('#modelDeregister', async () => {
     it('should deregister the model', async () => {
-      await setNextTime(300);
+      const startTime = Number(await getCurrentBlockTime()) + 300;
+      await setNextTime(startTime);
       await modelRegistry.connect(SECOND).modelRegister(SECOND, baseModelId, ipfsCID, 0, wei(100), 'name', ['tag_1']);
       await modelRegistry.connect(SECOND).modelDeregister(modelId);
 
@@ -257,7 +265,8 @@ describe('ModelRegistry', () => {
       expect(await modelRegistry.getActiveModelIds(0, 10)).to.deep.eq([[], 0n]);
     });
     it('should deregister the model from the delegatee address', async () => {
-      await setNextTime(300);
+      const startTime = Number(await getCurrentBlockTime()) + 300;
+      await setNextTime(startTime);
       await modelRegistry.connect(SECOND).modelRegister(SECOND, baseModelId, ipfsCID, 0, wei(100), 'name', ['tag_1']);
 
       await delegateRegistry
