@@ -3,8 +3,8 @@ package blockchainapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/big"
-	"time"
 
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/blockchainapi/structs"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/lib"
@@ -22,9 +22,14 @@ var errSessionNotEnded = errors.New("session not ended or does not exist")
 // GetProviderClaimableBalance is what a claim for the session would accrue now.
 // Reward the provider is already owed as debt is not in it; GetProviderPayouts
 // reports that. The session and the provider are read at one block, so a claim
-// landing between the two reads cannot show its amount again.
+// landing between the two reads cannot show its amount again. The accrual is
+// measured at that block's timestamp, not the node's clock.
 func (s *BlockchainService) GetProviderClaimableBalance(ctx context.Context, sessionID common.Hash) (*big.Int, error) {
 	block, err := s.headBlock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	now, err := blockTime(ctx, s.ethClient, block)
 	if err != nil {
 		return nil, err
 	}
@@ -40,7 +45,18 @@ func (s *BlockchainService) GetProviderClaimableBalance(ctx context.Context, ses
 	if err != nil {
 		return nil, err
 	}
-	return providerClaimable(session, bid.PricePerSecond, provider, time.Now().Unix())
+	return providerClaimable(session, bid.PricePerSecond, provider, now)
+}
+
+// blockTime is the timestamp of the block, in unix seconds.
+func blockTime(ctx context.Context, client interface {
+	HeaderByNumber(context.Context, *big.Int) (*types.Header, error)
+}, block *big.Int) (int64, error) {
+	header, err := client.HeaderByNumber(ctx, block)
+	if err != nil {
+		return 0, fmt.Errorf("failed to get the block header: %w", err)
+	}
+	return int64(header.Time), nil
 }
 
 // providerClaimable mirrors SessionRouter.claimForProvider and the accrual in
