@@ -3429,8 +3429,11 @@ jobs:
           
           echo "📦 Creating release $TAG..."
           
-          # Create release with notes and upload all artifacts
+          # Create release with notes and upload all artifacts. --target puts a
+          # new tag on the commit this run built; without it the tag lands on
+          # the default branch (main), so a -test tag would name main's code.
           gh release create "$TAG" \
+            --target "$GITHUB_SHA" \
             --title "$TITLE" \
             --notes-file release_notes.md \
             $PRERELEASE_FLAG \

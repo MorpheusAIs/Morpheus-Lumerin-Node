@@ -2,8 +2,11 @@
 
 Forward-only cut from the pre-pool SessionRouter to the Stage 1 pool-aware facets.
 Implements RFP §4.2 / COLDC-R20. Scope: preflight, cut review and verification.
-Execution, multisig proposals/signing, facet deployment and production deployment/calldata
-scripts are a separate step. The test helper is the cut specification, not an operator script.
+The test helper is the cut specification, not an operator script. The deploy, cut and
+verification scripts are in `scripts/stage1/`; the execution steps are in
+[stage-1-testnet-cut-runbook.md](stage-1-testnet-cut-runbook.md) (Base Sepolia, single owner
+wallet) and [stage-1-mainnet-cut-runbook.md](stage-1-mainnet-cut-runbook.md) (Base mainnet, Safe
+multisig proposal, signing and execution).
 
 ## Step 0 — preconditions and snapshot (manual)
 
