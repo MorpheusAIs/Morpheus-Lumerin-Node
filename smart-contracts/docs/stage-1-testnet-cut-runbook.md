@@ -6,7 +6,7 @@ Upgrades the existing testnet diamond to the Stage 1 contracts (pooled sessions,
 
 - [ ] **1.** Check out `test`, `yarn install --frozen-lockfile`, `yarn compile`. Check: `scripts/stage1` exists.
 - [ ] **2.** Run `code-hashes.ts`. Check: the 5 hashes match the reference.
-- [ ] **3.** Get the 5 facet addresses: deploy with `CONFIRM_DEPLOY=1 … deploy-facets.ts` (A) or write `stage1-facets.json` (B). Check: 5 addresses in `stage1-facets.json`.
+- [ ] **3.** Deploy the five contracts with `CONFIRM_DEPLOY=1 … deploy-facets.ts`. Check: 5 addresses in `stage1-facets.json`.
 - [ ] **4.** Run `verify-bytecode.ts`. Check: all 5 `MATCH`.
 - [ ] **5.** Run `print-cut.ts`. Check: `PREFLIGHT OK` and `wrote stage1-cut.json`.
 - [ ] **6.** Send the cut from the owner wallet (one transaction, `tx.data` of `stage1-cut.json`). Check: status 1; save the tx hash.
@@ -62,9 +62,9 @@ DelegateStakingFunding               0xf6cbcc8ae96c8bcea506d4db6eaab54b51ad09fbc
 LinearDistributionIntervalDecrease   0x74ca2328a03e1bd827238f6c8c5b73e6489921eae9535956fc38cbd4c5c26bae
 ```
 
-### 3. Get the five contract addresses (pick A or B)
+### 3. Deploy the five contracts
 
-**A. Deploy them (any funded wallet).** The key stays in your own terminal.
+Deploy them from any funded wallet. The key stays in your own terminal.
 
 ```bash
 export PRIVATE_KEY=<deployer private key, your terminal only>
@@ -77,19 +77,6 @@ unset PRIVATE_KEY
 Tip: put a space before the `export` line if your shell ignores history lines that start with a space, or clear your shell history afterwards.
 
 Check: it prints five addresses (`LinearDistributionIntervalDecrease`, `SessionRouter`, `ProviderPayouts`, `DelegateStaking`, `DelegateStakingFunding`) and `wrote stage1-facets.json`.
-
-**B. Use already-deployed addresses.** Create `stage1-facets.json` in this folder:
-
-```json
-{
-  "chainId": 84532,
-  "LinearDistributionIntervalDecrease": "0x...",
-  "sessionRouter": "0x...",
-  "providerPayouts": "0x...",
-  "delegateStaking": "0x...",
-  "delegateStakingFunding": "0x..."
-}
-```
 
 ### 4. Check the deployed code matches the repo build
 
