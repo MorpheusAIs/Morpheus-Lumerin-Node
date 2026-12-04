@@ -1040,6 +1040,11 @@ func (c *BlockchainController) closeSession(ctx *gin.Context) {
 	txHash, err := c.service.CloseSession(ctx, params.ID.Hash)
 	if err != nil {
 		c.log.Error(err)
+		// Closing an already-closed session is satisfied intent, not a server fault.
+		if errors.Is(err, ErrSessionAlreadyClosed) {
+			ctx.JSON(http.StatusConflict, structs.ErrRes{Error: ErrSessionAlreadyClosed.Error(), Progress: progress})
+			return
+		}
 		ctx.JSON(http.StatusInternalServerError, structs.ErrRes{Error: err.Error(), Progress: progress})
 		return
 	}
