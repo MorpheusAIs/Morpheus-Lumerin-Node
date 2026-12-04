@@ -424,17 +424,46 @@ func (s *BlockchainService) rateBids(bidIds [][32]byte, bids []m.IBidStorageBid,
 	return scoredBids
 }
 
-// OpenSession opens a session from a provider approval. With fromPool the stake
-// is drawn from the delegate-staking pool of this wallet as the hot wallet
-// instead of from its MOR, so the approval must name this wallet.
-func (s *BlockchainService) OpenSession(ctx context.Context, approval, approvalSig []byte, stake *big.Int, directPayment bool, fromPool bool, agentUsername string, isTee bool) (common.Hash, error) {
+// OpenSession opens a session from a provider approval. fromPool true draws
+// the stake only from the delegate-staking pool of this wallet as the hot
+// wallet, so the approval must name this wallet. Otherwise a stake-only open
+// is funded by the pool when its available stake covers the stake and the
+// approval names this wallet, and by the wallet's own MOR when not.
+func (s *BlockchainService) OpenSession(ctx context.Context, approval, approvalSig []byte, stake *big.Int, directPayment bool, fromPool bool, agentUsername string, isTee bool) (common.Hash, structs.FundingSource, error) {
 	if fromPool && directPayment {
-		return common.Hash{}, ErrPoolStakeOnly
+		return common.Hash{}, "", ErrPoolStakeOnly
 	}
 
+	source := structs.FundingSourcePool
+	if !fromPool {
+		hot, err := s.GetMyAddress(ctx)
+		if err != nil {
+			return common.Hash{}, "", lib.WrapError(ErrMyAddress, err)
+		}
+		funding, err := s.newSessionFunding(ctx, hot, false, directPayment)
+		if err != nil {
+			return common.Hash{}, "", err
+		}
+		if funding.available != nil && !approvalNamesUser(approval, hot) {
+			s.requestLog(ctx).Debugf("the approval does not name %s, skipping its pool", hot.Hex())
+			funding.available = nil
+		}
+		if source, err = s.fundingSourceFor(ctx, funding, hot, stake); err != nil {
+			return common.Hash{}, "", err
+		}
+	}
+	return s.openSessionFunded(ctx, approval, approvalSig, stake, directPayment, source, !fromPool, agentUsername, isTee)
+}
+
+// openSessionFunded sends an open from source under one wallet lock and one
+// agent hold. auto marks a source the router chose itself: when a pool open
+// finds at send time that the pool can no longer draw the stake, the open is
+// sent again from the wallet with the same approval, which the contract marks
+// used only on success.
+func (s *BlockchainService) openSessionFunded(ctx context.Context, approval, approvalSig []byte, stake *big.Int, directPayment bool, source structs.FundingSource, auto bool, agentUsername string, isTee bool) (common.Hash, structs.FundingSource, error) {
 	unlock, lockErr := lib.GatewayWalletLock(ctx)
 	if lockErr != nil {
-		return common.Hash{}, lockErr
+		return common.Hash{}, "", lockErr
 	}
 	defer unlock()
 
@@ -444,7 +473,7 @@ func (s *BlockchainService) OpenSession(ctx context.Context, approval, approvalS
 	// into sessions, whatever funds it, so one agent cannot take the whole pool.
 	held, holdAmount, err := s.holdAgentAllowance(agentUsername, s.morTokenAddr.Hex(), stake)
 	if err != nil {
-		return common.Hash{}, err
+		return common.Hash{}, "", err
 	}
 	keepHold := false
 	defer func() {
@@ -456,21 +485,88 @@ func (s *BlockchainService) OpenSession(ctx context.Context, approval, approvalS
 
 	prKey, err := s.privateKey.GetPrivateKey()
 	if err != nil {
-		return common.Hash{}, lib.WrapError(ErrPrKey, err)
+		return common.Hash{}, "", lib.WrapError(ErrPrKey, err)
 	}
 
 	addr, err := lib.PrivKeyBytesToAddr(prKey)
 	if err != nil {
-		return common.Hash{}, err
+		return common.Hash{}, "", err
 	}
 
+	// The agent debit stays in place for an open tx that may still land, and,
+	// as for any broadcast tx, for one that was mined and reverted.
+	sessionReceipt, mayLand, err := s.sendOpenTx(ctx, prKey, addr, approval, approvalSig, stake, directPayment, source, isAgent, agentUsername)
+	keepHold = mayLand || errors.Is(err, errOpenTxReverted)
+	if err != nil && fallBackToWallet(auto && source == structs.FundingSourcePool, err) {
+		log.Warnf("the pool of %s could not draw the %s stake when the open was sent, opening from the wallet: %s", addr.Hex(), stake, err)
+		balance, balanceErr := s.morToken.GetBalance(ctx, addr)
+		if balanceErr != nil {
+			return common.Hash{}, "", fmt.Errorf("failed to get MOR balance: %w", balanceErr)
+		}
+		if balance.Cmp(stake) < 0 {
+			return common.Hash{}, "", fmt.Errorf("%w: the session needs %s, the pool of %s could not draw it when the open was sent and the wallet holds %s", ErrFundingShortfall, stake, addr.Hex(), balance)
+		}
+		source = structs.FundingSourceWallet
+		sessionReceipt, mayLand, err = s.sendOpenTx(ctx, prKey, addr, approval, approvalSig, stake, directPayment, source, isAgent, agentUsername)
+		keepHold = keepHold || mayLand || errors.Is(err, errOpenTxReverted)
+	}
+	if err != nil {
+		return common.Hash{}, "", err
+	}
+
+	// Broadcast succeeded. Keep the agent debit even if receipt parsing fails.
+	keepHold = true
+
+	// Parse session info from receipt
+	sessionID, _, _, err := s.sessionRouter.ParseOpenSessionReceipt(ctx, sessionReceipt)
+	if err != nil {
+		return common.Hash{}, "", lib.WrapError(ErrSendTx, fmt.Errorf("parse session receipt failed: %w", err))
+	}
+	log.Infof("opened session %s, funded by the %s", sessionID.Hex(), source)
+
+	lib.GatewaySession(ctx, sessionID)
+	// Poll until the session is visible on-chain (handles RPC propagation lag).
+	var session *sessionrepo.SessionModel
+	for attempt := 0; attempt < 10; attempt++ {
+		session, err = s.sessionRepo.GetSession(ctx, sessionID)
+		if err == nil {
+			break
+		}
+		s.log.Warnf("session %s not yet visible (attempt %d/10): %s", sessionID.Hex(), attempt+1, err)
+		select {
+		case <-ctx.Done():
+			return sessionID, source, fmt.Errorf("context cancelled waiting for session visibility: %w", ctx.Err())
+		case <-time.After(2 * time.Second):
+		}
+	}
+	if err != nil {
+		return sessionID, source, fmt.Errorf("session created on-chain (tx mined) but not yet visible after retries: %s", err.Error())
+	}
+
+	session.SetAgentUsername(agentUsername)
+	session.SetIsTee(isTee)
+
+	err = s.sessionRepo.SaveSession(ctx, session)
+	if err != nil {
+		return sessionID, source, fmt.Errorf("failed to store session: %s", err.Error())
+	}
+
+	return sessionID, source, err
+}
+
+// sendOpenTx sends one open from source. From the wallet it first raises the
+// MOR allowance when needed; a pool open takes no MOR from this wallet, so it
+// needs none. mayLand reports a failed open whose tx can still be mined.
+func (s *BlockchainService) sendOpenTx(ctx context.Context, prKey lib.HexString, addr common.Address, approval, approvalSig []byte, stake *big.Int, directPayment bool, source structs.FundingSource, isAgent bool, agentUsername string) (receipt *types.Receipt, mayLand bool, err error) {
+	log := s.requestLog(ctx)
+	fromPool := source == structs.FundingSourcePool
+
 	// Step 1: Approve MOR tokens with escalation (skip if allowance is already sufficient).
-	// A pool session takes no MOR from this wallet, so it needs no allowance.
 	needsApproval := false
 	if !fromPool {
 		currentAllowance, err := s.morToken.GetAllowance(ctx, addr, s.diamonContractAddr)
 		if err != nil {
-			return common.Hash{}, fmt.Errorf("failed to get current MOR allowance: %w", err)
+			return nil, false, fmt.Errorf("failed to get current MOR allowance: %w", err)
 		}
 
 		stakeReserve := new(big.Int).Mul(stake, big.NewInt(allowanceReserveMultiplier))
@@ -486,7 +582,7 @@ func (s *BlockchainService) OpenSession(ctx context.Context, approval, approvalS
 	if needsApproval {
 		approveBaseOpts, err := s.getTransactOpts(ctx, prKey)
 		if err != nil {
-			return common.Hash{}, lib.WrapError(ErrTxOpts, err)
+			return nil, false, lib.WrapError(ErrTxOpts, err)
 		}
 
 		approveReceipt, err := s.txEscalator.SendWithEscalation(
@@ -507,11 +603,11 @@ func (s *BlockchainService) OpenSession(ctx context.Context, approval, approvalS
 		)
 		if err != nil {
 			s.handleTxError(ctx, addr, err)
-			return common.Hash{}, lib.WrapError(ErrSendTx, classifyOpenSessionError("approve MOR allowance failed", err))
+			return nil, false, lib.WrapError(ErrSendTx, classifyOpenSessionError("approve MOR allowance failed", err))
 		}
 
 		if approveReceipt.Status != 1 {
-			return common.Hash{}, lib.WrapError(ErrSendTx, fmt.Errorf("approve tx failed with status %d", approveReceipt.Status))
+			return nil, false, lib.WrapError(ErrSendTx, fmt.Errorf("approve tx failed with status %d", approveReceipt.Status))
 		}
 
 		if isAgent && s.authConfig != nil {
@@ -543,14 +639,14 @@ func (s *BlockchainService) OpenSession(ctx context.Context, approval, approvalS
 			log.Warnf("openSession reverted (attempt %d/%d), retrying in %s", attempt, sessionTxMaxRetries, backoff)
 			select {
 			case <-ctx.Done():
-				return common.Hash{}, fmt.Errorf("context cancelled during openSession retry: %w", ctx.Err())
+				return nil, false, fmt.Errorf("context cancelled during openSession retry: %w", ctx.Err())
 			case <-time.After(backoff):
 			}
 		}
 
 		sessionBaseOpts, err := s.getTransactOpts(ctx, prKey)
 		if err != nil {
-			return common.Hash{}, lib.WrapError(ErrTxOpts, err)
+			return nil, false, lib.WrapError(ErrTxOpts, err)
 		}
 
 		sessionReceipt, lastOpenErr = s.txEscalator.SendWithEscalation(
@@ -576,21 +672,21 @@ func (s *BlockchainService) OpenSession(ctx context.Context, approval, approvalS
 		if errors.Is(lastOpenErr, r.ErrStage1NotDeployed) {
 			break
 		}
+		// An open tx of this call may still land: another attempt could open a
+		// second session.
+		if errors.Is(lastOpenErr, lib.ErrEscalationFailed) || errors.Is(lastOpenErr, lib.ErrTxStillPending) {
+			break
+		}
 		if !isExecutionReverted(lastOpenErr) && !(fromPool && isPoolShortfall(lastOpenErr)) {
 			break
 		}
 	}
 	if lastOpenErr != nil {
-		// A tx from this call may still land, so keep the agent debit in place.
-		if errors.Is(lastOpenErr, lib.ErrEscalationFailed) || errors.Is(lastOpenErr, lib.ErrTxStillPending) {
-			keepHold = true
-		}
+		mayLand = errors.Is(lastOpenErr, lib.ErrEscalationFailed) || errors.Is(lastOpenErr, lib.ErrTxStillPending)
 		s.handleTxError(ctx, addr, lastOpenErr)
-		return common.Hash{}, lib.WrapError(ErrSendTx, classifyOpenSessionError("open session failed", lastOpenErr))
+		return nil, mayLand, lib.WrapError(ErrSendTx, classifyOpenSessionError("open session failed", lastOpenErr))
 	}
 
-	// Broadcast succeeded. Keep the agent debit even if receipt parsing fails.
-	keepHold = true
 	if isAgent && s.authConfig != nil {
 		err = s.authConfig.AuthStorage.SetAgentTx(sessionReceipt.TxHash.Hex(), agentUsername, sessionReceipt.BlockNumber)
 		if err != nil {
@@ -598,40 +694,20 @@ func (s *BlockchainService) OpenSession(ctx context.Context, approval, approvalS
 		}
 	}
 
-	// Parse session info from receipt
-	sessionID, _, _, err := s.sessionRouter.ParseOpenSessionReceipt(ctx, sessionReceipt)
-	if err != nil {
-		return common.Hash{}, lib.WrapError(ErrSendTx, fmt.Errorf("parse session receipt failed: %w", err))
-	}
-
-	lib.GatewaySession(ctx, sessionID)
-	// Poll until the session is visible on-chain (handles RPC propagation lag).
-	var session *sessionrepo.SessionModel
-	for attempt := 0; attempt < 10; attempt++ {
-		session, err = s.sessionRepo.GetSession(ctx, sessionID)
-		if err == nil {
-			break
+	// A mined open that reverted can no longer land. A pool open can pass its
+	// gas estimate and still revert when another open draws the pool, or a
+	// funder leaves, before it is included: a pool that cannot cover the stake
+	// at that block makes it a shortfall like a revert at the estimate.
+	if sessionReceipt.Status != types.ReceiptStatusSuccessful {
+		reverted := fmt.Errorf("open session tx %s: %w", sessionReceipt.TxHash.Hex(), errOpenTxReverted)
+		if fromPool {
+			if available, err := s.delegateStakingFunding.GetAvailablePoolStake(ctx, addr, sessionReceipt.BlockNumber); err == nil && available.Cmp(stake) < 0 {
+				reverted = fmt.Errorf("%w: %w: the session needs %s, the pool of %s can stake %s", reverted, ErrPoolCapacity, stake, addr.Hex(), available)
+			}
 		}
-		s.log.Warnf("session %s not yet visible (attempt %d/10): %s", sessionID.Hex(), attempt+1, err)
-		select {
-		case <-ctx.Done():
-			return sessionID, fmt.Errorf("context cancelled waiting for session visibility: %w", ctx.Err())
-		case <-time.After(2 * time.Second):
-		}
+		return nil, false, lib.WrapError(ErrSendTx, reverted)
 	}
-	if err != nil {
-		return sessionID, fmt.Errorf("session created on-chain (tx mined) but not yet visible after retries: %s", err.Error())
-	}
-
-	session.SetAgentUsername(agentUsername)
-	session.SetIsTee(isTee)
-
-	err = s.sessionRepo.SaveSession(ctx, session)
-	if err != nil {
-		return sessionID, fmt.Errorf("failed to store session: %s", err.Error())
-	}
-
-	return sessionID, err
+	return sessionReceipt, false, nil
 }
 
 func (s *BlockchainService) CreateNewProvider(ctx context.Context, stake *lib.BigInt, endpoint string) (*structs.Provider, error) {
@@ -1461,7 +1537,8 @@ func (s *BlockchainService) GetTransactions(ctx context.Context, page uint64, li
 
 // OpenSessionByBidId opens a session against a specific bid (no provider failover).
 func (s *BlockchainService) OpenSessionByBidId(ctx context.Context, bidID common.Hash, duration *big.Int, directPayment bool, fromPool bool, agentUsername string) (common.Hash, error) {
-	return s.openSessionByBid(ctx, bidID, duration, directPayment, fromPool, agentUsername, nil)
+	hash, _, err := s.openSessionByBid(ctx, bidID, duration, directPayment, fromPool, agentUsername, nil)
+	return hash, err
 }
 
 // beforeOpen, when set, runs after the wallet and the bid have been resolved but
@@ -1469,46 +1546,43 @@ func (s *BlockchainService) OpenSessionByBidId(ctx context.Context, bidID common
 // and exists for the same reason: the guarded desktop flow has to decide whether
 // a session already exists while holding the wallet/model lock, and it cannot
 // know the model until the bid has been read.
-func (s *BlockchainService) openSessionByBid(ctx context.Context, bidID common.Hash, duration *big.Int, directPayment bool, fromPool bool, agentUsername string, beforeOpen func(context.Context, common.Address, common.Hash) error) (common.Hash, error) {
+func (s *BlockchainService) openSessionByBid(ctx context.Context, bidID common.Hash, duration *big.Int, directPayment bool, fromPool bool, agentUsername string, beforeOpen func(context.Context, common.Address, common.Hash) error) (common.Hash, structs.FundingSource, error) {
 	if fromPool && directPayment {
-		return common.Hash{}, ErrPoolStakeOnly
+		return common.Hash{}, "", ErrPoolStakeOnly
 	}
 
 	supply, err := s.GetTokenSupply(ctx)
 	if err != nil {
-		return common.Hash{}, lib.WrapError(ErrTokenSupply, err)
+		return common.Hash{}, "", lib.WrapError(ErrTokenSupply, err)
 	}
 
 	budget, err := s.GetTodaysBudget(ctx)
 	if err != nil {
-		return common.Hash{}, lib.WrapError(ErrBudget, err)
+		return common.Hash{}, "", lib.WrapError(ErrBudget, err)
 	}
 
 	bid, err := s.GetBidByID(ctx, bidID)
 	if err != nil {
-		return common.Hash{}, lib.WrapError(ErrBid, err)
+		return common.Hash{}, "", lib.WrapError(ErrBid, err)
 	}
 
 	userAddr, err := s.GetMyAddress(ctx)
 	if err != nil {
-		return common.Hash{}, lib.WrapError(ErrMyAddress, err)
+		return common.Hash{}, "", lib.WrapError(ErrMyAddress, err)
 	}
 
 	if bid.Provider == userAddr {
-		return common.Hash{}, ErrOpenOwnBid
+		return common.Hash{}, "", ErrOpenOwnBid
 	}
 
-	var pool *poolCapacity
-	if fromPool {
-		pool, err = s.newPoolCapacity(ctx, userAddr)
-		if err != nil {
-			return common.Hash{}, err
-		}
+	funding, err := s.newSessionFunding(ctx, userAddr, fromPool, directPayment)
+	if err != nil {
+		return common.Hash{}, "", err
 	}
 
 	if beforeOpen != nil {
 		if err := beforeOpen(ctx, userAddr, bid.ModelAgentId); err != nil {
-			return common.Hash{}, err
+			return common.Hash{}, "", err
 		}
 	}
 
@@ -1520,52 +1594,52 @@ func (s *BlockchainService) openSessionByBid(ctx context.Context, bidID common.H
 		}
 	}
 
-	hash, _, err := s.tryOpenSession(ctx, bid, duration, supply, budget, userAddr, directPayment, pool, false, agentUsername, isTee)
+	hash, source, _, err := s.tryOpenSession(ctx, bid, duration, supply, budget, userAddr, directPayment, funding, false, agentUsername, isTee)
+	return hash, source, err
+}
+
+// OpenSessionByModelId opens a session with the best-rated provider of a
+// model that accepts it.
+func (s *BlockchainService) OpenSessionByModelId(ctx context.Context, modelID common.Hash, duration *big.Int, directPayment bool, fromPool bool, isFailoverEnabled bool, omitProvider common.Address, agentUsername string) (common.Hash, error) {
+	hash, _, err := s.openSessionByModelID(ctx, modelID, duration, directPayment, fromPool, isFailoverEnabled, omitProvider, agentUsername, nil)
 	return hash, err
 }
 
-func (s *BlockchainService) OpenSessionByModelId(ctx context.Context, modelID common.Hash, duration *big.Int, directPayment bool, fromPool bool, isFailoverEnabled bool, omitProvider common.Address, agentUsername string) (common.Hash, error) {
-	return s.openSessionByModelID(ctx, modelID, duration, directPayment, fromPool, isFailoverEnabled, omitProvider, agentUsername, nil)
-}
-
-func (s *BlockchainService) openSessionByModelID(ctx context.Context, modelID common.Hash, duration *big.Int, directPayment bool, fromPool bool, isFailoverEnabled bool, omitProvider common.Address, agentUsername string, beforeOpen func(context.Context, common.Address) error) (common.Hash, error) {
+func (s *BlockchainService) openSessionByModelID(ctx context.Context, modelID common.Hash, duration *big.Int, directPayment bool, fromPool bool, isFailoverEnabled bool, omitProvider common.Address, agentUsername string, beforeOpen func(context.Context, common.Address) error) (common.Hash, structs.FundingSource, error) {
 	if fromPool && directPayment {
-		return common.Hash{}, ErrPoolStakeOnly
+		return common.Hash{}, "", ErrPoolStakeOnly
 	}
 
 	userAddr, err := s.GetMyAddress(ctx)
 	if err != nil {
-		return common.Hash{}, lib.WrapError(ErrMyAddress, err)
+		return common.Hash{}, "", lib.WrapError(ErrMyAddress, err)
 	}
-	var pool *poolCapacity
-	if fromPool {
-		pool, err = s.newPoolCapacity(ctx, userAddr)
-		if err != nil {
-			return common.Hash{}, err
-		}
+	funding, err := s.newSessionFunding(ctx, userAddr, fromPool, directPayment)
+	if err != nil {
+		return common.Hash{}, "", err
 	}
 	if beforeOpen != nil {
 		// Guarded desktop opens check for a resumable session before provider
 		// discovery and health probes. The caller holds the wallet/model lock,
 		// so other guarded opens for this pair cannot race this decision.
 		if err := beforeOpen(ctx, userAddr); err != nil {
-			return common.Hash{}, err
+			return common.Hash{}, "", err
 		}
 	}
 
 	supply, err := s.GetTokenSupply(ctx)
 	if err != nil {
-		return common.Hash{}, lib.WrapError(ErrTokenSupply, err)
+		return common.Hash{}, "", lib.WrapError(ErrTokenSupply, err)
 	}
 
 	budget, err := s.GetTodaysBudget(ctx)
 	if err != nil {
-		return common.Hash{}, lib.WrapError(ErrBudget, err)
+		return common.Hash{}, "", lib.WrapError(ErrBudget, err)
 	}
 
 	modelStats, err := s.sessionRouter.GetModelStats(ctx, modelID)
 	if err != nil {
-		return common.Hash{}, lib.WrapError(ErrModel, err)
+		return common.Hash{}, "", lib.WrapError(ErrModel, err)
 	}
 
 	isTee := false
@@ -1578,16 +1652,16 @@ func (s *BlockchainService) openSessionByModelID(ctx context.Context, modelID co
 
 	bidIDs, bids, providerStats, providers, err := s.GetAllBidsWithRating(ctx, modelID)
 	if err != nil {
-		return common.Hash{}, lib.WrapError(ErrBid, err)
+		return common.Hash{}, "", lib.WrapError(ErrBid, err)
 	}
 
 	if len(bids) == 0 {
-		return common.Hash{}, ErrNoBid
+		return common.Hash{}, "", ErrNoBid
 	}
 
 	minStake, err := s.getMinStakeCached(ctx)
 	if err != nil {
-		return common.Hash{}, fmt.Errorf("failed to get min stake: %w", err)
+		return common.Hash{}, "", fmt.Errorf("failed to get min stake: %w", err)
 	}
 
 	type providerFailure struct {
@@ -1657,38 +1731,41 @@ func (s *BlockchainService) openSessionByModelID(ctx context.Context, modelID co
 		// opt into the keyed guarded path and may have opened this model while
 		// provider discovery was running after the fast check above.
 		if err := beforeOpen(ctx, userAddr); err != nil {
-			return common.Hash{}, err
+			return common.Hash{}, "", err
 		}
 	}
-	// poolShort stays true while every provider tried failed because the pool
-	// cannot cover its stake; the open then fails as a capacity shortfall
-	// rather than as an unreachable market.
-	poolShort := len(candidates) > 0
+	// short stays true while every provider tried failed because no funding
+	// source can cover its stake; the open then fails as a shortfall rather
+	// than as an unreachable market.
+	short := len(candidates) > 0
 	for i, bid := range candidates {
 		log.Infof("trying to open session with provider #%d %s", i, bid.Bid.Provider.String())
 		durationCopy := new(big.Int).Set(duration)
 
-		hash, tryNext, err := s.tryOpenSession(ctx, &bid.Bid, durationCopy, supply, budget, userAddr, directPayment, pool, isFailoverEnabled, agentUsername, isTee)
+		hash, source, tryNext, err := s.tryOpenSession(ctx, &bid.Bid, durationCopy, supply, budget, userAddr, directPayment, funding, isFailoverEnabled, agentUsername, isTee)
 		if err != nil {
 			log.Errorf("failed to open session with provider %s: %s", bid.Bid.Provider.String(), err.Error())
 			failures = append(failures, providerFailure{Provider: bid.Bid.Provider.String(), Reason: err.Error()})
-			poolShort = poolShort && errors.Is(err, ErrPoolCapacity)
+			short = short && isFundingShortfall(err)
 			if tryNext {
 				continue
 			} else {
-				return common.Hash{}, err
+				return common.Hash{}, "", err
 			}
 		}
 
-		return hash, nil
+		return hash, source, nil
 	}
 
 	failuresJSON, _ := json.Marshal(failures)
 	err = fmt.Errorf("no provider accepting session: %s", string(failuresJSON))
-	if poolShort {
-		return common.Hash{}, lib.WrapError(ErrPoolCapacity, err)
+	if short && funding.pool != nil {
+		return common.Hash{}, "", lib.WrapError(ErrPoolCapacity, err)
 	}
-	return common.Hash{}, err
+	if short {
+		return common.Hash{}, "", lib.WrapError(ErrFundingShortfall, err)
+	}
+	return common.Hash{}, "", err
 }
 
 func (s *BlockchainService) GetAllBidsWithRating(ctx context.Context, modelAgentID [32]byte) ([][32]byte, []m.IBidStorageBid, []sr.IStatsStorageProviderModelStats, []pr.IProviderStorageProvider, error) {
@@ -1804,26 +1881,34 @@ func computeSessionTokenAmount(ctx context.Context, bid *structs.Bid, duration, 
 // cost next to the amount being locked up.
 //
 // bidID selects the bid to quote. The zero hash quotes the highest-scored bid,
-// which is the one an unattended open tries first. fromPool also reports the
-// stake the pool of this wallet can draw now.
+// which is the one an unattended open tries first. The quote names the source
+// the open would draw the stake from, and the stake the pool of this wallet
+// can draw now whenever the pool was read.
 func (s *BlockchainService) EstimateOpenSessionStake(ctx context.Context, modelID common.Hash, bidID common.Hash, duration *big.Int, directPayment bool, fromPool bool) (*structs.OpenSessionStakeEstimate, error) {
 	if fromPool && directPayment {
 		return nil, ErrPoolStakeOnly
 	}
 
-	// The pool is read before the bids are rated, so a diamond without the
-	// Stage 1 cut answers at once.
-	poolAvailableStake := ""
-	if fromPool {
+	// The pool is read before the bids are rated, so a pool-only quote on a
+	// diamond without the Stage 1 cut answers at once.
+	var available *big.Int
+	switch {
+	case fromPool:
 		hot, err := s.GetMyAddress(ctx)
 		if err != nil {
 			return nil, lib.WrapError(ErrMyAddress, err)
 		}
-		available, err := s.delegateStakingFunding.GetAvailablePoolStake(ctx, hot, nil)
-		if err != nil {
+		if available, err = s.delegateStakingFunding.GetAvailablePoolStake(ctx, hot, nil); err != nil {
 			return nil, err
 		}
-		poolAvailableStake = available.String()
+	case !directPayment:
+		// Without a wallet there is no pool to read, and the quote does not
+		// need one otherwise.
+		if hot, err := s.GetMyAddress(ctx); err == nil {
+			if available, err = s.probePool(ctx, hot); err != nil {
+				return nil, err
+			}
+		}
 	}
 
 	rated, err := s.GetRatedBids(ctx, modelID)
@@ -1866,9 +1951,22 @@ func (s *BlockchainService) EstimateOpenSessionStake(ctx context.Context, modelI
 	if directPayment {
 		settlement = "Direct payment pays the provider out of this amount at close and refunds the remainder."
 	}
+	source := structs.FundingSourceWallet
+	if fromPool || (available != nil && available.Cmp(stake) >= 0) {
+		source = structs.FundingSourcePool
+	}
+	poolAvailableStake := ""
+	if available != nil {
+		poolAvailableStake = available.String()
+	}
 	funding := " The app raises its MOR allowance for the diamond when the allowance is below ~3× stake_wei, then the diamond pulls it in openSession."
-	if fromPool {
+	switch {
+	case fromPool:
 		funding = " A pool open draws it from this wallet's delegate-staking pool instead, needs no MOR allowance, and fails when pool_available_stake_wei is below stake_wei."
+	case source == structs.FundingSourcePool:
+		funding = " pool_available_stake_wei covers it, so the open draws it from this wallet's delegate-staking pool instead and needs no MOR allowance."
+	case available != nil:
+		funding = " pool_available_stake_wei does not cover it, so the open draws it from the wallet's own MOR and fails when the wallet holds less than stake_wei." + funding
 	}
 	return &structs.OpenSessionStakeEstimate{
 		StakeWei:           stake.String(),
@@ -1885,6 +1983,7 @@ func (s *BlockchainService) EstimateOpenSessionStake(ctx context.Context, modelI
 			"It is not price_per_second × duration; that is session_cost_wei, the compute this session actually buys. " +
 			settlement + funding,
 		FromPool:              fromPool,
+		FundingSource:         source,
 		PoolAvailableStakeWei: poolAvailableStake,
 	}, nil
 }
@@ -1906,15 +2005,14 @@ func (s *BlockchainService) GetSessionDurationBounds(ctx context.Context) (*stru
 	}, nil
 }
 
-// tryOpenSession opens a session on one bid. pool is set for an open from the
-// pool of userAddr, nil for an open from its MOR.
-func (s *BlockchainService) tryOpenSession(ctx context.Context, bid *structs.Bid, duration, supply, budget *big.Int, userAddr common.Address, directPayment bool, pool *poolCapacity, failoverEnabled bool, agentUsername string, isTeeSession bool) (common.Hash, bool, error) {
+// tryOpenSession opens a session on one bid, funded as funding allows, and
+// reports the source that funded it.
+func (s *BlockchainService) tryOpenSession(ctx context.Context, bid *structs.Bid, duration, supply, budget *big.Int, userAddr common.Address, directPayment bool, funding sessionFunding, failoverEnabled bool, agentUsername string, isTeeSession bool) (common.Hash, structs.FundingSource, bool, error) {
 	log := s.requestLog(ctx)
-	fromPool := pool != nil
 
 	provider, err := s.providerRegistry.GetProviderById(ctx, bid.Provider)
 	if err != nil {
-		return common.Hash{}, false, lib.WrapError(ErrProvider, err)
+		return common.Hash{}, "", false, lib.WrapError(ErrProvider, err)
 	}
 
 	// Healthcheck ping before opening the session: verifies the provider is
@@ -1926,17 +2024,17 @@ func (s *BlockchainService) tryOpenSession(ctx context.Context, bid *structs.Bid
 	cancelPing()
 	if err != nil {
 		log.Warnf("provider %s healthcheck ping failed: %s", bid.Provider, err)
-		return common.Hash{}, true, lib.WrapError(ErrProviderUnreachable, err)
+		return common.Hash{}, "", true, lib.WrapError(ErrProviderUnreachable, err)
 	}
 	if status := blockingModelHealthStatus(models, bid.ModelAgentId); status != "" {
 		log.Warnf("provider %s reports model %s as %s, skipping", bid.Provider, bid.ModelAgentId, status)
-		return common.Hash{}, true, lib.WrapError(ErrProviderModelUnhealthy, fmt.Errorf("model %s status: %s", bid.ModelAgentId, status))
+		return common.Hash{}, "", true, lib.WrapError(ErrProviderModelUnhealthy, fmt.Errorf("model %s status: %s", bid.ModelAgentId, status))
 	}
 
 	if isTeeSession && s.attestationVerifier != nil {
 		if err := s.attestationVerifier.VerifyProviderQuick(ctx, provider.Endpoint, bid.Provider.Hex(), true); err != nil {
 			log.Warnf("TEE attestation failed for provider %s: %s", bid.Provider, err)
-			return common.Hash{}, true, fmt.Errorf("TEE attestation failed: %w", err)
+			return common.Hash{}, "", true, fmt.Errorf("TEE attestation failed: %w", err)
 		}
 		log.Infof("TEE attestation passed for provider %s", bid.Provider)
 	}
@@ -1949,34 +2047,33 @@ func (s *BlockchainService) tryOpenSession(ctx context.Context, bid *structs.Bid
 		var refreshErr error
 		supply, refreshErr = s.sessionRouter.GetTotalMORSupply(ctx, timestamp)
 		if refreshErr != nil {
-			return common.Hash{}, false, fmt.Errorf("failed to parse token supply: %w", refreshErr)
+			return common.Hash{}, "", false, fmt.Errorf("failed to parse token supply: %w", refreshErr)
 		}
 		budget, refreshErr = s.sessionRouter.GetTodaysBudget(ctx, timestamp)
 		if refreshErr != nil {
-			return common.Hash{}, false, fmt.Errorf("failed to parse token budget: %w", refreshErr)
+			return common.Hash{}, "", false, fmt.Errorf("failed to parse token budget: %w", refreshErr)
 		}
 	}
 	amountTransferred, err := computeSessionTokenAmount(ctx, bid, duration, supply, budget, directPayment)
 	if err != nil {
-		return common.Hash{}, false, err
+		return common.Hash{}, "", false, err
 	}
 
 	if err := lib.CheckGatewayStake(ctx, amountTransferred); err != nil {
-		return common.Hash{}, false, err
+		return common.Hash{}, "", false, err
 	}
-	// The check runs before the provider is asked for an approval, so a stake
-	// the pool cannot cover costs no approval. The stake follows the bid's
-	// price, so the next bid may still fit: only a capacity shortfall tries
-	// it, not a diamond without the Stage 1 cut or a failed read.
-	if fromPool {
-		if err := s.checkPoolCapacity(ctx, pool, amountTransferred); err != nil {
-			return common.Hash{}, errors.Is(err, ErrPoolCapacity), err
-		}
+	// The source is chosen before the provider is asked for an approval, so a
+	// stake no source can cover costs no approval. The stake follows the bid's
+	// price, so the next bid may still fit: only a shortfall tries it, not a
+	// diamond without the Stage 1 cut or a failed read.
+	source, err := s.fundingSourceFor(ctx, funding, userAddr, amountTransferred)
+	if err != nil {
+		return common.Hash{}, "", isFundingShortfall(err), err
 	}
 	log.Infof("attempting to initiate session %s", map[string]string{
 		"provider":          bid.Provider.String(),
 		"directPayment":     strconv.FormatBool(directPayment),
-		"fromPool":          strconv.FormatBool(fromPool),
+		"funding":           string(source),
 		"duration":          duration.String(),
 		"bid":               bid.Id.String(),
 		"endpoint":          provider.Endpoint,
@@ -1985,15 +2082,17 @@ func (s *BlockchainService) tryOpenSession(ctx context.Context, bid *structs.Bid
 
 	initRes, err := s.proxyService.InitiateSession(ctx, userAddr, bid.Provider, amountTransferred, bid.Id, provider.Endpoint)
 	if err != nil {
-		return common.Hash{}, true, lib.WrapError(ErrInitSession, err)
+		return common.Hash{}, "", true, lib.WrapError(ErrInitSession, err)
 	}
 
-	hash, err := s.OpenSession(ctx, initRes.Approval, initRes.ApprovalSig, amountTransferred, directPayment, fromPool, agentUsername, isTeeSession)
+	// An automatic pool open falls back to the wallet with this approval; it
+	// never asks the provider again, so one approval opens at most one session.
+	hash, source, err := s.openSessionFunded(ctx, initRes.Approval, initRes.ApprovalSig, amountTransferred, directPayment, source, funding.pool == nil, agentUsername, isTeeSession)
 	if err != nil {
-		return common.Hash{}, false, err
+		return common.Hash{}, "", false, err
 	}
 
-	return hash, false, nil
+	return hash, source, false, nil
 }
 
 // modelHealthClass is the consumer-side classification of a provider's model

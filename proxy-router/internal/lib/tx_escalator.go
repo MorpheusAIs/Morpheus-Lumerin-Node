@@ -278,7 +278,25 @@ func (e *TransactionEscalator) SendWithEscalation(
 		// Build transaction
 		tx, err := builder(opts)
 		if err != nil {
-			return nil, fmt.Errorf("failed to build transaction: %w", err)
+			if len(submittedTxs) == 0 {
+				return nil, fmt.Errorf("failed to build transaction: %w", err)
+			}
+			// A rebuild for an escalation round failed, but a tx this call sent
+			// earlier can still land. The rebuild often fails because that tx
+			// has already taken effect, such as an open whose approval is now
+			// used. Report that tx rather than a plain build error, so no caller
+			// acts as if nothing was sent.
+			if receipt := e.checkSubmittedTxs(ctx, submittedTxs); receipt != nil {
+				log.Infof("Rebuild failed but an earlier tx was mined: %s", receipt.TxHash.Hex())
+				e.forgetPending(baseOpts.From)
+				return receipt, nil
+			}
+			if receipt := e.lingerForSubmitted(timeoutCtx, log, submittedTxs); receipt != nil {
+				e.forgetPending(baseOpts.From)
+				return receipt, nil
+			}
+			return nil, fmt.Errorf("failed to build transaction: %w; %w: %w: %d tx(s) may yet be mined: %s",
+				err, ErrEscalationFailed, ErrTxStillPending, len(submittedTxs), txHashList(submittedTxs))
 		}
 
 		// Send transaction

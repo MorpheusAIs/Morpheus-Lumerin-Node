@@ -261,6 +261,45 @@ func TestSendWithEscalation_CapMidCallReportsPending(t *testing.T) {
 	require.Contains(t, err.Error(), c.sent[0].Hash().Hex())
 }
 
+// A rebuild that fails after an earlier round sent a tx must not hide that tx:
+// it is reported as mined when it landed and as still pending otherwise, so the
+// caller does not act as if nothing was sent (a second open, a released hold).
+func TestSendWithEscalation_RebuildFailureAfterSend(t *testing.T) {
+	errRebuild := errors.New("rebuild reverted")
+	for _, tc := range []struct {
+		name      string
+		mineFirst bool
+	}{
+		{"earlier tx mined", true},
+		{"earlier tx pending", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newFakeClient()
+			cfg := fastConfig()
+			cfg.MaxTotalTime = 200 * time.Millisecond
+			builds := 0
+			builder := func(opts *bind.TransactOpts) (*types.Transaction, error) {
+				if builds++; builds == 1 {
+					return testBuilder(opts)
+				}
+				if tc.mineFirst {
+					c.mine(c.lastSent())
+				}
+				return nil, errRebuild
+			}
+
+			receipt, err := newTestEscalator(c, cfg).SendWithEscalation(context.Background(), &bind.TransactOpts{From: testFrom}, builder, false)
+			if tc.mineFirst {
+				require.NoError(t, err)
+				require.Equal(t, c.sent[0].Hash(), receipt.TxHash)
+				return
+			}
+			require.ErrorIs(t, err, errRebuild)
+			require.ErrorIs(t, err, ErrTxStillPending)
+		})
+	}
+}
+
 func TestDefaultEscalationConfig_HasOneGweiCap(t *testing.T) {
 	cfg := DefaultEscalationConfig()
 	require.NotNil(t, cfg.MaxGasPrice)

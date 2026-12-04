@@ -3,7 +3,7 @@ title: "API endpoints (selected)"
 description: "Hand-picked, prose-explained endpoints of the proxy-router HTTP API. Full schema lives in the repo at proxy-router/docs/swagger.yaml."
 audience: ["developer", "prosumer", "provider-full", "provider-resale"]
 product: ["proxy-router"]
-last_verified: "2026-11-24"
+last_verified: "2026-12-04"
 source: "docs/proxy-router-api-endpoints.md"
 ---
 
@@ -237,7 +237,7 @@ Reads `MIN_SESSION_DURATION` and `getMaxSessionDuration()` from the deployed con
 
 `GET /blockchain/models/:id/session/estimate?sessionDuration=3600[&directPayment=false][&bidId=0x…][&fromPool=false]` — permission `get_bids`
 
-Returns the MOR amount `openSession` will pull from the wallet and every input it was derived from. Without `bidId` it quotes the **top-scored** bid — the one an unattended open tries first. With `bidId` it quotes that bid (must be one of the model's rated bids, `400` if the value is not 32 bytes). With `fromPool=true` it quotes an [open from the pool](#open-a-session-from-the-pool): `from_pool` is `true` and `pool_available_stake_wei` is the stake the pool can draw now.
+Returns the MOR amount an open will lock, every input it was derived from, and `funding_source`: where an open of the quoted bid would take the stake from now, `pool` or `wallet` (see [Pool or wallet funding](#pool-or-wallet-funding)). Without `bidId` it quotes the **top-scored** bid — the one an unattended open tries first. With `bidId` it quotes that bid (must be one of the model's rated bids, `400` if the value is not 32 bytes). `pool_available_stake_wei` is the stake the node wallet's pool can draw now; it is left out when the pool was not read: a direct-payment quote, a wallet without a pool, or a Diamond without the Stage 1 cut. With `fromPool=true` it quotes a pool-only open: `from_pool` is `true`, `funding_source` is `pool`, and the open fails when `pool_available_stake_wei` is below `stake_wei`. The estimate does not read the wallet's MOR, so `funding_source: "wallet"` does not promise that the wallet covers the stake.
 
 ```json
 {
@@ -252,7 +252,9 @@ Returns the MOR amount `openSession` will pull from the wallet and every input i
   "top_bid_provider": "0x…",
   "top_bid_score": 0.98,
   "explanation": "…",
-  "from_pool": false
+  "from_pool": false,
+  "funding_source": "pool",
+  "pool_available_stake_wei": "…"
 }
 ```
 
@@ -271,7 +273,7 @@ Returns the MOR amount `openSession` will pull from the wallet and every input i
 | `failover` | optional | Try the next rated provider if the first handshake fails. |
 | `rejectExisting` | optional | Refuse to open when this wallet already has a live session for the same model and return **`409 { "existingSessionID": "0x…" }`** instead. Off by default so callers that intentionally run parallel sessions keep working. |
 | `omitProvider` | optional | Exclude one provider address from bid selection. |
-| `fromPool` | optional | Draw the stake from the node wallet's delegate-staking pool instead of its MOR. See [Open a session from the pool](#open-a-session-from-the-pool). |
+| `fromPool` | optional | `true` draws the stake only from the node wallet's delegate-staking pool. Omitted or `false`, the node chooses between the pool and the wallet's own MOR. See [Pool or wallet funding](#pool-or-wallet-funding). |
 
 ```bash
 curl --location 'http://localhost:8084/blockchain/models/0xe086adc275c99e32bb10b0aff5e8bfc391aad18cbb184727a75b2569149425c6/session' \
@@ -280,7 +282,7 @@ curl --location 'http://localhost:8084/blockchain/models/0xe086adc275c99e32bb10b
   --data '{ "sessionDuration": 600, "failover": false, "directPayment": false }'
 ```
 
-Response includes `sessionID`.
+Response includes `sessionID` and `fundingSource`, `pool` or `wallet`: what funded the stake.
 
 ### Open session by bid ID
 
@@ -296,7 +298,7 @@ Same as above but targets one specific bid instead of running the failover loop.
 | `maxStakeWei` | optional | Reject the open before anything is broadcast if the computed stake exceeds this cap. Also switches this open onto the gateway stake formula — see [Companion gateway mode](/prosumers/companion-gateway-mode#stake-cap-on-open-by-bid-maxstakewei). |
 | `fromPool` | optional | Same meaning as above. |
 
-Open-by-bid, close, withdraw and the [pool and payout write routes](#delegate-staking-pool-and-provider-payouts) also accept an optional `X-Gateway-Operation` idempotency header on nodes running with `GATEWAY_JOURNAL_PATH`; when sent, responses gain a `progress` object. Nodes without the env, and calls without the header, return the same bodies as before. Details in [Companion gateway mode](/prosumers/companion-gateway-mode#operation-journal-x-gateway-operation).
+Open-by-bid, close, withdraw and the [pool and payout write routes](#delegate-staking-pool-and-provider-payouts) also accept an optional `X-Gateway-Operation` idempotency header on nodes running with `GATEWAY_JOURNAL_PATH`; when sent, responses gain a `progress` object. Nodes without the env, and calls without the header, return no `progress` object. Details in [Companion gateway mode](/prosumers/companion-gateway-mode#operation-journal-x-gateway-operation).
 
 ---
 
@@ -363,7 +365,7 @@ Function selector: `0xa98a7c6b`. The caller must be the delegatee allowed for th
 
 ## Delegate-staking pool and provider payouts
 
-These routes need a Diamond with the **Stage 1** facets (`DelegateStaking`, `DelegateStakingFunding`, `ProviderPayouts`). On a Diamond without them, every route in this section, and an open or estimate with `fromPool`, answers **`501`** with `Stage 1 contracts are not deployed on this diamond` instead of a raw revert. Everything else keeps working there, and every session closes the regular way. A node that serves these routes lists `delegate-staking-pool-v1` in the `GatewayCapabilities` of `GET /config` ([capability discovery](/prosumers/companion-gateway-mode#capability-discovery)).
+These routes need a Diamond with the **Stage 1** facets (`DelegateStaking`, `DelegateStakingFunding`, `ProviderPayouts`). On a Diamond without them, every route in this section, and an open or estimate with `fromPool: true`, answers **`501`** with `Stage 1 contracts are not deployed on this diamond` instead of a raw revert. Everything else keeps working there: an open without `fromPool` skips the pool and opens from the wallet, and every session closes the regular way. A node that serves these routes lists `delegate-staking-pool-v1` in the `GatewayCapabilities` of `GET /config` ([capability discovery](/prosumers/companion-gateway-mode#capability-discovery)).
 
 Amounts are decimal wei strings. `hot` names the hot wallet whose pool is read or serviced; it defaults to the node's own wallet. Write routes return `{"tx":"0x…"}` and accept `X-Gateway-Operation`; their journal entries use the kinds `approve_pool_funder`, `revoke_pool_funder`, `serve_pool_withdrawals`, `release_pool_locks`, `settle` and `set_payout_target`. They go out like a close: the signed transaction is journaled before it is broadcast, and a stuck one is re-sent at a higher gas price.
 
@@ -392,14 +394,29 @@ Both funder routes answer `400` for the node wallet itself. The contract counts 
 curl -u 'admin:admin' 'http://localhost:8082/blockchain/pool'
 ```
 
-### Open a session from the pool
+### Pool or wallet funding
 
-Send `"fromPool": true` in the body of `POST /blockchain/models/:id/session`, `POST /blockchain/bids/:id/session` or `POST /blockchain/sessions`. The stake comes from the pool of the node wallet instead of from its MOR, so the node sends no MOR allowance transaction. Bid rating, `failover`, `rejectExisting` and `maxStakeWei` work as for any open.
+`POST /blockchain/models/:id/session`, `POST /blockchain/bids/:id/session` and `POST /blockchain/sessions` choose the source of each stake-only open on their own, and the response names it in `fundingSource`:
 
-- Look for `delegate-staking-pool-v1` in the `GatewayCapabilities` of `GET /config` before you send `fromPool`. An older router ignores the field it does not know and opens the session from the wallet's own MOR.
-- Pool sessions are stake-only: `fromPool` together with `directPayment` returns `400` (`pool sessions are stake-only`).
-- An agent user's pool open still debits its MOR allowance by the stake. See [Agent spending allowances](/reference/api-auth#agent-spending-allowances).
-- The node checks the pool before it asks a provider for an approval, so a stake the pool cannot cover costs no approval. The first shortfall of an open is read again after 3 and then 6 seconds, because the RPC node may not have seen a close or top-up that just landed. The stake follows each bid's price, so an open by model then tries the next provider. When the pool covers none of the providers tried, or not the one bid of an open by bid, the open fails with `409` and a message that gives both amounts.
+| Pool of the node wallet | Source of the stake |
+|-------------------------|---------------------|
+| None, or a Diamond without the Stage 1 cut | The wallet's own MOR, as before. The pool step is skipped without an error. |
+| Its available stake covers the whole stake | The pool (`openSessionFromPool`). The node sends no MOR allowance transaction. |
+| It cannot cover the stake | The wallet's own MOR, with the usual allowance step. |
+| Neither the pool nor the wallet covers the stake | No open: `409` with a message that gives the stake, the pool's available stake and the wallet's MOR. |
+
+- A stake is never split between the pool and the wallet. A `directPayment` open always comes from the wallet, because pool sessions are stake-only.
+- Part of the stake of a session closed before its end stays locked until the next UTC midnight (the pool's lock buckets above), which lowers the available stake until then. An open in that window that the pool cannot cover comes from the wallet.
+- The node chooses before it asks a provider for an approval, so a stake neither source covers costs no approval. The stake follows each bid's price, so an open by model then tries the next provider.
+- If the pool drains between that check and the transaction, the node retries the pool open after 3 and then 6 seconds. When the pool still cannot draw the stake, or the pool transaction reverted on chain and the pool now cannot cover the stake, the node sends the open from the wallet with the same provider approval. It never does so while a pool transaction may still be mined, and any other failure, such as a provider, approval or network error, fails the open as before.
+- On `POST /blockchain/sessions` the pool is a choice only when the provider approval names the node wallet as the user.
+- An agent user's open debits its MOR allowance by the stake, whatever funds it. See [Agent spending allowances](/reference/api-auth#agent-spending-allowances).
+
+Send `"fromPool": true` to require the pool. Such an open fails with `409` when the pool cannot cover the stake and never falls back to the wallet. Bid rating, `failover`, `rejectExisting` and `maxStakeWei` work as for any open.
+
+- Look for `delegate-staking-pool-v1` in the `GatewayCapabilities` of `GET /config` before you send `fromPool`. An older router ignores the field it does not know and opens the session from the wallet's own MOR. It never chooses the pool on its own either, and its responses carry no `fundingSource`.
+- Pool sessions are stake-only: `"fromPool": true` together with `directPayment` returns `400` (`pool sessions are stake-only`).
+- The first shortfall of a pool-only open is read again after 3 and then 6 seconds, because the RPC node may not have seen a close or top-up that just landed. When the pool covers none of the providers tried, or not the one bid of an open by bid, the open fails with `409` and a message that gives both amounts.
 - On `POST /blockchain/sessions` the provider approval must name the node wallet as the user. A pool that cannot cover the stake there shows as the contract's revert, which the node retries the same way before it answers `409`.
 
 ```bash
@@ -408,7 +425,7 @@ curl -u 'admin:admin' -X POST 'http://localhost:8082/blockchain/models/0x…/ses
   -d '{"sessionDuration": 600, "fromPool": true}'
 ```
 
-Closing needs nothing new. `POST /blockchain/sessions/:id/close`, the expiry auto-close and a failover close look up on chain whether the session came from a pool and send the matching close. When the lookup fails, or the RPC node has not seen the open yet, the node sends the regular close, and the contract's `SessionPoolSessionCannotBeClosed` revert switches it to the pool close. A failover reopens from the pool exactly when the close the chain accepted was the pool close.
+Closing needs nothing new. `POST /blockchain/sessions/:id/close`, the expiry auto-close and a failover close look up on chain whether the session came from a pool and send the matching close. When the lookup fails, or the RPC node has not seen the open yet, the node sends the regular close, and the contract's `SessionPoolSessionCannotBeClosed` revert switches it to the pool close. A failover reopens a session the chain closed with the pool close as `fromPool: true`, and any other session with the node's own choice.
 
 ### Settle an expired pool session
 
