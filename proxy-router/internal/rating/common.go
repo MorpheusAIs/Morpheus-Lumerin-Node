@@ -2,6 +2,7 @@ package rating
 
 import (
 	"math"
+	"math/big"
 
 	s "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/repositories/contracts/bindings/sessionrouter"
 )
@@ -72,4 +73,21 @@ func normMinMax(val, min, max int64) float64 {
 		return 1
 	}
 	return float64(val-min) / float64(max-min)
+}
+
+// normMinMaxBig normalizes the value within the range [min, max] to the range [0, 1] without converting to int64
+func normMinMaxBig(val, min, max *big.Int) float64 {
+	if max.Cmp(min) == 0 {
+		return 0
+	}
+	if val.Cmp(min) < 0 {
+		return 0
+	}
+	if val.Cmp(max) > 0 {
+		return 1
+	}
+	num := new(big.Float).SetInt(new(big.Int).Sub(val, min))
+	den := new(big.Float).SetInt(new(big.Int).Sub(max, min))
+	ratio, _ := new(big.Float).Quo(num, den).Float64()
+	return ratio
 }
