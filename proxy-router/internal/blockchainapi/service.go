@@ -120,17 +120,18 @@ type ExplorerClientInterface interface {
 }
 
 var (
-	ErrPrKey              = errors.New("cannot get private key")
-	ErrTxOpts             = errors.New("failed to get transactOpts")
-	ErrNonce              = errors.New("failed to get nonce")
-	ErrEstimateGas        = errors.New("failed to estimate gas")
-	ErrSignTx             = errors.New("failed to sign transaction")
-	ErrSendTx             = errors.New("failed to send transaction")
-	ErrWaitMined          = errors.New("failed to wait for transaction to be mined")
-	ErrSessionStore       = errors.New("failed to store session")
-	ErrSessionReport      = errors.New("failed to get session report from provider")
-	ErrSessionUserReport  = errors.New("failed to get session report from user")
-	ErrAgentUserAllowance = errors.New("low agent user allowance")
+	ErrPrKey                = errors.New("cannot get private key")
+	ErrTxOpts               = errors.New("failed to get transactOpts")
+	ErrNonce                = errors.New("failed to get nonce")
+	ErrEstimateGas          = errors.New("failed to estimate gas")
+	ErrSignTx               = errors.New("failed to sign transaction")
+	ErrSendTx               = errors.New("failed to send transaction")
+	ErrSessionAlreadyClosed = errors.New("session is already closed")
+	ErrWaitMined            = errors.New("failed to wait for transaction to be mined")
+	ErrSessionStore         = errors.New("failed to store session")
+	ErrSessionReport        = errors.New("failed to get session report from provider")
+	ErrSessionUserReport    = errors.New("failed to get session report from user")
+	ErrAgentUserAllowance   = errors.New("low agent user allowance")
 
 	ErrBid         = errors.New("failed to get bid")
 	ErrProvider    = errors.New("failed to get provider")
@@ -860,6 +861,15 @@ func (s *BlockchainService) CloseSession(ctx context.Context, sessionID common.H
 // whether the close the chain accepted was the pool close. A failover reopens
 // with that answer, so the new session is funded the way the closed one was.
 func (s *BlockchainService) CloseSessionReportingPool(ctx context.Context, sessionID common.Hash) (common.Hash, bool, error) {
+	// Pre-flight: when the session is already closed on chain no close can
+	// succeed, so return before taking the wallet lock instead of holding it
+	// through the retry window (~9s) for a transaction that can only revert.
+	if ses, err := s.sessionRouter.GetSession(ctx, sessionID); err == nil && ses != nil {
+		if !ses.IsActive || (ses.ClosedAt != nil && ses.ClosedAt.Sign() > 0) {
+			return common.Hash{}, false, lib.WrapError(ErrSendTx, ErrSessionAlreadyClosed)
+		}
+	}
+
 	unlock, lockErr := lib.GatewayWalletLock(ctx)
 	if lockErr != nil {
 		return common.Hash{}, false, lockErr
@@ -943,6 +953,11 @@ func (s *BlockchainService) CloseSessionReportingPool(ctx context.Context, sessi
 			s.legacyTx,
 		)
 		if lastCloseErr == nil {
+			break
+		}
+		// SessionAlreadyClosed is terminal: every retry reverts identically and
+		// only extends the wallet-lock hold.
+		if contractErrorName(lastCloseErr) == "SessionAlreadyClosed" || isSessionAlreadyClosed(lastCloseErr) {
 			break
 		}
 		if !isPool && contractErrorName(lastCloseErr) == "SessionPoolSessionCannotBeClosed" {
@@ -2331,6 +2346,18 @@ func contractErrorName(err error) string {
 	return ""
 }
 
+// isSessionAlreadyClosed is the string fallback for nodes that surface a custom
+// error only as "execution reverted" text. contractErrorName is authoritative
+// when the ABI error decodes.
+func isSessionAlreadyClosed(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "sessionalreadyclosed") ||
+		strings.Contains(msg, "session already closed")
+}
+
 // isPoolShortfall reports the reverts of a pool open whose stake the pool
 // cannot draw: getAvailablePoolStake is the smaller of its liquidity and its
 // funders' capacity, and openSessionFromPool checks both.
@@ -2402,6 +2429,9 @@ func classifyOpenSessionError(stage string, err error) error {
 // classifyCloseSessionError wraps a raw chain error from CloseSession.
 func classifyCloseSessionError(err error) error {
 	switch {
+	case contractErrorName(err) == "SessionAlreadyClosed" || isSessionAlreadyClosed(err):
+		// Idempotent outcome: the session is already in the state the caller wanted.
+		return fmt.Errorf("close session failed: session is already closed: %w", ErrSessionAlreadyClosed)
 	case isInsufficientETH(err):
 		return fmt.Errorf("close session failed: insufficient ETH for gas — add ETH to your wallet to cover the close transaction fee. Original: %w", err)
 	// A diamond with the Stage 1 cut records an unpaid provider reward as debt
