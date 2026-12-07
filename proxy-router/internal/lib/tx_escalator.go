@@ -281,22 +281,9 @@ func (e *TransactionEscalator) SendWithEscalation(
 			if len(submittedTxs) == 0 {
 				return nil, fmt.Errorf("failed to build transaction: %w", err)
 			}
-			// A rebuild for an escalation round failed, but a tx this call sent
-			// earlier can still land. The rebuild often fails because that tx
-			// has already taken effect, such as an open whose approval is now
-			// used. Report that tx rather than a plain build error, so no caller
-			// acts as if nothing was sent.
-			if receipt := e.checkSubmittedTxs(ctx, submittedTxs); receipt != nil {
-				log.Infof("Rebuild failed but an earlier tx was mined: %s", receipt.TxHash.Hex())
-				e.forgetPending(baseOpts.From)
-				return receipt, nil
-			}
-			if receipt := e.lingerForSubmitted(timeoutCtx, log, submittedTxs); receipt != nil {
-				e.forgetPending(baseOpts.From)
-				return receipt, nil
-			}
-			return nil, fmt.Errorf("failed to build transaction: %w; %w: %w: %d tx(s) may yet be mined: %s",
-				err, ErrEscalationFailed, ErrTxStillPending, len(submittedTxs), txHashList(submittedTxs))
+			// The rebuild often fails because an earlier tx of this call has
+			// already taken effect, such as an open whose approval is now used.
+			return e.failAfterSubmit(ctx, timeoutCtx, log, baseOpts.From, submittedTxs, "build", err)
 		}
 
 		// Send transaction
@@ -330,6 +317,9 @@ func (e *TransactionEscalator) SendWithEscalation(
 				continue
 			}
 			// For other errors, fail immediately
+			if len(submittedTxs) > 0 {
+				return e.failAfterSubmit(ctx, timeoutCtx, log, baseOpts.From, submittedTxs, "send", err)
+			}
 			return nil, fmt.Errorf("failed to send transaction: %w", err)
 		}
 
@@ -390,6 +380,24 @@ func (e *TransactionEscalator) SendWithEscalation(
 			ErrEscalationFailed, ErrTxStillPending, len(submittedTxs), txHashList(submittedTxs))
 	}
 	return nil, ErrEscalationFailed
+}
+
+// failAfterSubmit ends a call whose rebuild or resend (stage) failed after an
+// earlier round of the same call sent a tx, which can still land. That tx is
+// reported as mined when it landed, or as still pending, rather than as a
+// plain failure, so no caller acts as if nothing was sent.
+func (e *TransactionEscalator) failAfterSubmit(ctx, timeoutCtx context.Context, log ILogger, from common.Address, submitted []*types.Transaction, stage string, err error) (*types.Receipt, error) {
+	if receipt := e.checkSubmittedTxs(ctx, submitted); receipt != nil {
+		log.Infof("Tx %s failed but an earlier tx was mined: %s", stage, receipt.TxHash.Hex())
+		e.forgetPending(from)
+		return receipt, nil
+	}
+	if receipt := e.lingerForSubmitted(timeoutCtx, log, submitted); receipt != nil {
+		e.forgetPending(from)
+		return receipt, nil
+	}
+	return nil, fmt.Errorf("failed to %s transaction: %w; %w: %w: %d tx(s) may yet be mined: %s",
+		stage, err, ErrEscalationFailed, ErrTxStillPending, len(submitted), txHashList(submitted))
 }
 
 // maxGasError builds the ErrMaxGasExceeded result, naming the cap and any txs this

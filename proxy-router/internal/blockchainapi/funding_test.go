@@ -106,22 +106,29 @@ func TestFallBackToWallet(t *testing.T) {
 	}
 }
 
-// Only a revert the router could not decode sends a failed pool open to a
-// fresh pool read; a decoded revert names its own cause.
-func TestIsUndecodedRevert(t *testing.T) {
+// A failed pool open whose revert the router could not decode counts as a
+// pool shortfall only when nothing can still land and a fresh read shows the
+// pool cannot cover the stake; a decoded revert names its own cause.
+func TestUndecodedPoolShortfall(t *testing.T) {
+	undecoded := errors.New("failed to build transaction: Error: VM Exception while processing transaction: reverted with an unrecognized custom error (return data: 0x2d656e3e)")
+	decoded := fmt.Errorf("failed to build transaction: %w", lib.EVMError{Abi: abi.Error{Name: "SessionProviderSignatureMismatch"}})
+	stake := big.NewInt(100)
 	cases := []struct {
-		name string
-		err  error
-		want bool
+		name      string
+		err       error
+		mayLand   bool
+		available *big.Int
+		want      bool
 	}{
-		{"revert data the RPC returned undecodable", errors.New("failed to build transaction: Error: VM Exception while processing transaction: reverted with an unrecognized custom error (return data: 0x2d656e3e)"), true},
-		{"decoded provider revert", fmt.Errorf("failed to build transaction: %w", lib.EVMError{Abi: abi.Error{Name: "SessionProviderSignatureMismatch"}}), false},
-		{"no Stage 1 cut", lib.WrapError(r.ErrStage1NotDeployed, errors.New("execution reverted: Diamond: selector is not registered")), false},
-		{"network error", errors.New("dial tcp: connection refused"), false},
+		{"pool drained", undecoded, false, big.NewInt(99), true},
+		{"pool still covers", undecoded, false, big.NewInt(100), false},
+		{"pool tx may still land", undecoded, true, big.NewInt(99), false},
+		{"decoded provider revert", decoded, false, big.NewInt(99), false},
+		{"pool read failed", undecoded, false, nil, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.want, isUndecodedRevert(tc.err))
+			require.Equal(t, tc.want, undecodedPoolShortfall(tc.err, tc.mayLand, tc.available, stake))
 		})
 	}
 }

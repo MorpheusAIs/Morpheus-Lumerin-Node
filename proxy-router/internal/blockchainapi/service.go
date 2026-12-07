@@ -687,9 +687,10 @@ func (s *BlockchainService) sendOpenTx(ctx context.Context, prKey lib.HexString,
 		openErr := classifyOpenSessionError("open session failed", lastOpenErr)
 		// Some RPCs return revert data the router cannot decode, so a pool
 		// shortfall can show as a bare revert: a pool that now cannot cover
-		// the stake makes it one.
+		// the stake makes it one. The pool is read only when that can matter.
 		if fromPool && !mayLand && isUndecodedRevert(lastOpenErr) {
-			if available, err := s.delegateStakingFunding.GetAvailablePoolStake(ctx, addr, nil); err == nil && available.Cmp(stake) < 0 {
+			available, _ := s.delegateStakingFunding.GetAvailablePoolStake(ctx, addr, nil)
+			if undecodedPoolShortfall(lastOpenErr, mayLand, available, stake) {
 				openErr = fmt.Errorf("%w: %w: the session needs %s, the pool of %s can stake %s", openErr, ErrPoolCapacity, stake, addr.Hex(), available)
 			}
 		}

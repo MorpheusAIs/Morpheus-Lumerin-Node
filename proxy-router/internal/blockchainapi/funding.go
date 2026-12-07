@@ -150,9 +150,16 @@ func fallBackToWallet(auto bool, err error) bool {
 
 // isUndecodedRevert reports a revert the router could not decode: the RPC
 // returned its data in a shape the router does not read, or none at all.
-// Such a pool open is a shortfall only when a fresh pool read confirms it.
 func isUndecodedRevert(err error) bool {
-	return isExecutionReverted(err) && contractErrorName(err) == "" && !errors.Is(err, r.ErrStage1NotDeployed)
+	return isExecutionReverted(err) && contractErrorName(err) == ""
+}
+
+// undecodedPoolShortfall reports a failed pool open that counts as a pool
+// shortfall although its revert was not decoded: nothing from it can still
+// land, and a fresh read (available, nil when the read failed) shows the pool
+// cannot cover the stake.
+func undecodedPoolShortfall(err error, mayLand bool, available, stake *big.Int) bool {
+	return !mayLand && isUndecodedRevert(err) && available != nil && available.Cmp(stake) < 0
 }
 
 // approvalNamesUser reports whether a provider approval,
