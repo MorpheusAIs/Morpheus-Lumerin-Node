@@ -26,6 +26,8 @@ type fakeEscalationClient struct {
 	mineOnSend  bool // if true, every send is mined immediately (nonce advances)
 	minedCalls  int
 	receiptCall int
+	// failLaterSends, when set, fails every send after the first one.
+	failLaterSends error
 }
 
 func newFakeClient() *fakeEscalationClient {
@@ -52,6 +54,9 @@ func (c *fakeEscalationClient) CodeAt(context.Context, common.Address, *big.Int)
 func (c *fakeEscalationClient) SendTransaction(_ context.Context, tx *types.Transaction) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.failLaterSends != nil && len(c.sent) > 0 {
+		return c.failLaterSends
+	}
 	n := tx.Nonce()
 	if n < c.nonce {
 		return errors.New("nonce too low")
@@ -259,6 +264,51 @@ func TestSendWithEscalation_CapMidCallReportsPending(t *testing.T) {
 	require.ErrorIs(t, err, ErrTxStillPending)
 	require.Len(t, c.sent, 1)
 	require.Contains(t, err.Error(), c.sent[0].Hash().Hex())
+}
+
+// A rebuild or resend that fails after an earlier round sent a tx must not
+// hide that tx: it is reported as mined when it landed and as still pending
+// otherwise, so the caller does not act as if nothing was sent (a second open,
+// a released hold).
+func TestSendWithEscalation_FailureAfterSend(t *testing.T) {
+	errLater := errors.New("rebuild or resend failed")
+	for _, tc := range []struct {
+		name      string
+		resend    bool
+		mineFirst bool
+	}{
+		{"rebuild fails, earlier tx mined", false, true},
+		{"rebuild fails, earlier tx pending", false, false},
+		{"resend fails, earlier tx pending", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newFakeClient()
+			cfg := fastConfig()
+			cfg.MaxTotalTime = 200 * time.Millisecond
+			if tc.resend {
+				c.failLaterSends = errLater
+			}
+			builds := 0
+			builder := func(opts *bind.TransactOpts) (*types.Transaction, error) {
+				if builds++; builds == 1 || tc.resend {
+					return testBuilder(opts)
+				}
+				if tc.mineFirst {
+					c.mine(c.lastSent())
+				}
+				return nil, errLater
+			}
+
+			receipt, err := newTestEscalator(c, cfg).SendWithEscalation(context.Background(), &bind.TransactOpts{From: testFrom}, builder, false)
+			if tc.mineFirst {
+				require.NoError(t, err)
+				require.Equal(t, c.sent[0].Hash(), receipt.TxHash)
+				return
+			}
+			require.ErrorIs(t, err, errLater)
+			require.ErrorIs(t, err, ErrTxStillPending)
+		})
+	}
 }
 
 func TestDefaultEscalationConfig_HasOneGweiCap(t *testing.T) {
