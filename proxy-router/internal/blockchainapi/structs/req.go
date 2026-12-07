@@ -10,10 +10,12 @@ type OpenSessionRequest struct {
 	ApprovalSig   lib.HexString `json:"approvalSig" binding:"required" validate:"hexadecimal" format:"hex" example:"0x1234" swaggertype:"string"`
 	Stake         *lib.BigInt   `json:"stake" binding:"required" validate:"number,gt=0" example:"123000000000" swaggertype:"integer"`
 	DirectPayment bool          `json:"directPayment" binding:"omitempty"`
-	// FromPool draws the stake from the delegate-staking pool of the
-	// proxy-router wallet instead of from its MOR, so the approval must name
-	// that wallet. Pool sessions are stake-only: it cannot be combined with
-	// directPayment.
+	// FromPool true draws the stake only from the delegate-staking pool of the
+	// proxy-router wallet, so the approval must name that wallet, and fails
+	// when the pool cannot cover it. Pool sessions are stake-only: true cannot
+	// be combined with directPayment. Omitted or false, the router chooses: the
+	// pool when its available stake covers the whole stake and the approval
+	// names this wallet, otherwise the wallet's own MOR.
 	FromPool bool `json:"fromPool" binding:"omitempty"`
 }
 
@@ -88,9 +90,11 @@ type OpenSessionWithDurationRequest struct {
 	// stake, letting a companion gateway enforce a spending ceiling on behalf
 	// of the wallet it manages.
 	MaxStakeWei *lib.BigInt `json:"maxStakeWei" binding:"omitempty" swaggertype:"integer"`
-	// FromPool draws the stake from the delegate-staking pool of the
-	// proxy-router wallet instead of from its MOR. It cannot be combined with
-	// directPayment.
+	// FromPool true draws the stake only from the delegate-staking pool of the
+	// proxy-router wallet and fails when the pool cannot cover it. It cannot
+	// be combined with directPayment. Omitted or false, the router chooses: the
+	// pool when its available stake covers the whole stake, otherwise the
+	// wallet's own MOR.
 	FromPool bool `json:"fromPool" binding:"omitempty"`
 }
 
@@ -100,8 +104,9 @@ type QueryOpenSessionEstimate struct {
 	SessionDuration *lib.BigInt `form:"sessionDuration" binding:"required" validate:"number,gt=0" swaggertype:"integer"`
 	DirectPayment   bool        `form:"directPayment" binding:"omitempty"`
 	BidID           string      `form:"bidId" binding:"omitempty" validate:"omitempty,hex32"`
-	// FromPool quotes an open from the delegate-staking pool of the
-	// proxy-router wallet.
+	// FromPool true quotes an open only from the delegate-staking pool of the
+	// proxy-router wallet. Omitted or false, the quote names the source the
+	// router would choose.
 	FromPool bool `form:"fromPool" binding:"omitempty"`
 }
 
@@ -117,9 +122,11 @@ type OpenSessionWithFailover struct {
 	// OmitProvider excludes a provider from bid selection, e.g. one whose
 	// backend just failed a prompt (impaired provider failover).
 	OmitProvider lib.Address `json:"omitProvider" binding:"omitempty" swaggertype:"string" example:"0x1234567890abcdef1234567890abcdef12345678"`
-	// FromPool draws the stake from the delegate-staking pool of the
-	// proxy-router wallet instead of from its MOR. It cannot be combined with
-	// directPayment.
+	// FromPool true draws the stake only from the delegate-staking pool of the
+	// proxy-router wallet and fails when the pool cannot cover it. It cannot
+	// be combined with directPayment. Omitted or false, the router chooses: the
+	// pool when its available stake covers the whole stake, otherwise the
+	// wallet's own MOR.
 	FromPool bool `json:"fromPool" binding:"omitempty"`
 }
 

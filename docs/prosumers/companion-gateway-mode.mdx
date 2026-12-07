@@ -3,13 +3,15 @@ title: "Companion gateway mode"
 description: "Optional proxy-router features for a gateway that manages sessions on your behalf: stake caps, a durable operation journal with progress reporting, a process-local wallet lock, and capability discovery."
 audience: ["prosumer", "developer"]
 product: ["proxy-router"]
-last_verified: "2026-11-24"
+last_verified: "2026-12-04"
 ---
 
 A **companion gateway** is a service that sits in front of your consumer proxy-router (C-Node) and opens, reuses, and closes sessions so the clients behind it never see a `session_id`. [Uplink](https://github.com/absgrafx/Morpheus-Uplink) is one such gateway; the hosted API at [api.mor.org](https://api.mor.org) is another (different product, same shape). The proxy-router exposes a small set of **opt-in** features for that companion. Every one of them is inert until you switch it on.
 
 <Note>
-**Stock nodes are unaffected.** With no `GATEWAY_*` environment variable, no `X-Gateway-Operation` header, and no `maxStakeWei` field, the proxy-router behaves exactly as before: stock stake calculation, no journal, no wallet lock, native session-expiry cleanup, and response bodies unchanged. Only `GET /config` gains a `GatewayCapabilities` array.
+**Stock nodes are unaffected by these features.** With no `GATEWAY_*` environment variable, no `X-Gateway-Operation` header, and no `maxStakeWei` field, none of them is active: stock stake calculation, no journal, no wallet lock, native session-expiry cleanup, and no `progress` objects. Only `GET /config` gains a `GatewayCapabilities` array.
+
+Separately from these features, every session open names what funded its stake in `fundingSource` (`wallet` on a node without a delegate-staking pool), the estimate names it in `funding_source`, and a node whose wallet has a funded pool draws the stake from the pool when the pool covers it ([Pool or wallet funding](/reference/api-endpoints#pool-or-wallet-funding)).
 </Note>
 
 ## Capability discovery
@@ -19,7 +21,7 @@ A **companion gateway** is a service that sits in front of your consumer proxy-r
 ```json
 {
   "Version": "…",
-  "GatewayCapabilities": ["stake-limit-v1", "operation-journal-v1", "transaction-progress-v1", "delegate-staking-pool-v1"],
+  "GatewayCapabilities": ["stake-limit-v1", "operation-journal-v1", "transaction-progress-v1", "delegate-staking-pool-v1", "session-funding-auto-v1"],
   "…": "…"
 }
 ```
@@ -30,6 +32,7 @@ A **companion gateway** is a service that sits in front of your consumer proxy-r
 | `operation-journal-v1` | `X-Gateway-Operation` + `GATEWAY_JOURNAL_PATH` are supported |
 | `transaction-progress-v1` | Open / close / withdraw responses carry a `progress` object when an operation was journaled |
 | `delegate-staking-pool-v1` | `fromPool` is honoured on the open routes and the estimate, and the [pool, settle and payout routes](/reference/api-endpoints#delegate-staking-pool-and-provider-payouts) exist. Check for it before sending `fromPool`: an older router ignores the field and opens from the wallet's own MOR. The routes still answer `501` on a Diamond without the Stage 1 cut. |
+| `session-funding-auto-v1` | An open without `fromPool` draws the stake from the wallet's delegate-staking pool when the pool's available stake covers it, and from the wallet's own MOR otherwise ([Pool or wallet funding](/reference/api-endpoints#pool-or-wallet-funding)). The open responses name the source in `fundingSource`, the estimate in `funding_source`. A router with `delegate-staking-pool-v1` alone opens every such session from the wallet. A gate that weighs the wallet's MOR before an open should add the pool's `availableStake` (`GET /blockchain/pool`) only when this is listed. |
 
 ## Stake cap on open-by-bid (`maxStakeWei`)
 
@@ -105,7 +108,7 @@ When an operation was journaled, success **and** error bodies on those endpoints
 | Field | Meaning |
 |-------|---------|
 | `stage` | `not_submitted` → `submitting_<kind>` → `submitted_<kind>`; or `needs_reconcile` (below). `kind` is `approval`, `open`, `close` or `withdraw`, and on the pool and payout routes `approve_pool_funder`, `revoke_pool_funder`, `serve_pool_withdrawals`, `release_pool_locks`, `settle` or `set_payout_target`. |
-| `transactions` | Every transaction hash the node produced for this operation, in order. Present even when the HTTP call ultimately failed. |
+| `transactions` | Every transaction hash the node produced for this operation, in order. Present even when the HTTP call ultimately failed. An open the node funds on its own can list a pool `open` that reverted on chain, then the wallet's `approval` and `open` sent with the same provider approval ([Pool or wallet funding](/reference/api-endpoints#pool-or-wallet-funding)). One provider approval opens at most one session, so check the receipt of every `open`: at most one succeeded. |
 | `sessionID` | Filled once the open receipt is parsed. |
 | `completed` / `http_status` | **Always pre-completion in the HTTP body** (`false` / `0`). They are finalised in the journal file after the response is written. Read the file under `GATEWAY_JOURNAL_PATH/<id>.json` for the final state. |
 | `journal_write_error` | Set when the node could not persist after a hash was already known. |

@@ -216,6 +216,12 @@ func (s *SystemController) GetConfig(ctx *gin.Context) {
 			// settle and the payout routes. Older routers ignore fromPool and
 			// open from the wallet's MOR, so a client checks for this first.
 			"delegate-staking-pool-v1",
+			// An open without fromPool draws the stake from the wallet's pool
+			// when the pool covers it, and the open and estimate responses
+			// name the source. A router with delegate-staking-pool-v1 alone
+			// opens such a session from the wallet, so a gateway that weighs
+			// the wallet's MOR before an open counts the pool only with this.
+			"session-funding-auto-v1",
 		},
 		DerivedConfig: config.DerivedConfig{
 			WalletAddress: addr,
