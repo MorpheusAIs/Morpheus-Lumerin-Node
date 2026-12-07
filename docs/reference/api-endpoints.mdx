@@ -396,7 +396,7 @@ curl -u 'admin:admin' 'http://localhost:8082/blockchain/pool'
 
 ### Pool or wallet funding
 
-`POST /blockchain/models/:id/session`, `POST /blockchain/bids/:id/session` and `POST /blockchain/sessions` choose the source of each stake-only open on their own, and the response names it in `fundingSource`:
+`POST /blockchain/models/:id/session`, `POST /blockchain/bids/:id/session` and `POST /blockchain/sessions` choose the source of each stake-only open on their own, and the response names it in `fundingSource`. A node that does lists `session-funding-auto-v1` in the `GatewayCapabilities` of `GET /config`.
 
 | Pool of the node wallet | Source of the stake |
 |-------------------------|---------------------|
@@ -414,7 +414,7 @@ curl -u 'admin:admin' 'http://localhost:8082/blockchain/pool'
 
 Send `"fromPool": true` to require the pool. Such an open fails with `409` when the pool cannot cover the stake and never falls back to the wallet. Bid rating, `failover`, `rejectExisting` and `maxStakeWei` work as for any open.
 
-- Look for `delegate-staking-pool-v1` in the `GatewayCapabilities` of `GET /config` before you send `fromPool`. An older router ignores the field it does not know and opens the session from the wallet's own MOR. It never chooses the pool on its own either, and its responses carry no `fundingSource`.
+- Look for `delegate-staking-pool-v1` in the `GatewayCapabilities` of `GET /config` before you send `fromPool`. An older router ignores the field it does not know and opens the session from the wallet's own MOR. A router without `session-funding-auto-v1` never chooses the pool on its own, and its responses carry no `fundingSource`.
 - Pool sessions are stake-only: `"fromPool": true` together with `directPayment` returns `400` (`pool sessions are stake-only`).
 - The first shortfall of a pool-only open is read again after 3 and then 6 seconds, because the RPC node may not have seen a close or top-up that just landed. When the pool covers none of the providers tried, or not the one bid of an open by bid, the open fails with `409` and a message that gives both amounts.
 - On `POST /blockchain/sessions` the provider approval must name the node wallet as the user. A pool that cannot cover the stake there shows as the contract's revert, which the node retries the same way before it answers `409`.
@@ -480,7 +480,7 @@ curl -s -X POST -u 'admin:yourpassword' http://localhost:8082/config/models/relo
 
 `404` on releases that predate the endpoint — restart instead. Full notes: [models-config.json → Reload without a restart](/reference/models-config#reload-without-a-restart).
 
-`GET /config` (same permission) returns the sanitised running config plus a `GatewayCapabilities` array (`stake-limit-v1`, `operation-journal-v1`, `transaction-progress-v1`, `delegate-staking-pool-v1`) that companion gateways feature-detect against — see [Companion gateway mode](/prosumers/companion-gateway-mode#capability-discovery).
+`GET /config` (same permission) returns the sanitised running config plus a `GatewayCapabilities` array (`stake-limit-v1`, `operation-journal-v1`, `transaction-progress-v1`, `delegate-staking-pool-v1`, `session-funding-auto-v1`) that companion gateways feature-detect against — see [Companion gateway mode](/prosumers/companion-gateway-mode#capability-discovery).
 
 ---
 

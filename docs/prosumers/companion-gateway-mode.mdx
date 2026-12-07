@@ -21,7 +21,7 @@ Separately from these features, every session open names what funded its stake i
 ```json
 {
   "Version": "…",
-  "GatewayCapabilities": ["stake-limit-v1", "operation-journal-v1", "transaction-progress-v1", "delegate-staking-pool-v1"],
+  "GatewayCapabilities": ["stake-limit-v1", "operation-journal-v1", "transaction-progress-v1", "delegate-staking-pool-v1", "session-funding-auto-v1"],
   "…": "…"
 }
 ```
@@ -31,7 +31,8 @@ Separately from these features, every session open names what funded its stake i
 | `stake-limit-v1` | `maxStakeWei` is honoured on `POST /blockchain/bids/{id}/session` |
 | `operation-journal-v1` | `X-Gateway-Operation` + `GATEWAY_JOURNAL_PATH` are supported |
 | `transaction-progress-v1` | Open / close / withdraw responses carry a `progress` object when an operation was journaled |
-| `delegate-staking-pool-v1` | `fromPool` is honoured on the open routes and the estimate, and the [pool, settle and payout routes](/reference/api-endpoints#delegate-staking-pool-and-provider-payouts) exist. Check for it before sending `fromPool`: an older router ignores the field and opens from the wallet's own MOR. The routes still answer `501` on a Diamond without the Stage 1 cut. A router that honours `fromPool` also uses the pool on its own when an open omits the field, and names the source in `fundingSource`. A gate on the wallet's MOR balance before an open does not see the pool. |
+| `delegate-staking-pool-v1` | `fromPool` is honoured on the open routes and the estimate, and the [pool, settle and payout routes](/reference/api-endpoints#delegate-staking-pool-and-provider-payouts) exist. Check for it before sending `fromPool`: an older router ignores the field and opens from the wallet's own MOR. The routes still answer `501` on a Diamond without the Stage 1 cut. |
+| `session-funding-auto-v1` | An open without `fromPool` draws the stake from the wallet's delegate-staking pool when the pool's available stake covers it, and from the wallet's own MOR otherwise ([Pool or wallet funding](/reference/api-endpoints#pool-or-wallet-funding)). The open responses name the source in `fundingSource`, the estimate in `funding_source`. A router with `delegate-staking-pool-v1` alone opens every such session from the wallet. A gate that weighs the wallet's MOR before an open should add the pool's `availableStake` (`GET /blockchain/pool`) only when this is listed. |
 
 ## Stake cap on open-by-bid (`maxStakeWei`)
 
