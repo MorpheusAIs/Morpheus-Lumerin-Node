@@ -684,7 +684,16 @@ func (s *BlockchainService) sendOpenTx(ctx context.Context, prKey lib.HexString,
 	if lastOpenErr != nil {
 		mayLand = errors.Is(lastOpenErr, lib.ErrEscalationFailed) || errors.Is(lastOpenErr, lib.ErrTxStillPending)
 		s.handleTxError(ctx, addr, lastOpenErr)
-		return nil, mayLand, lib.WrapError(ErrSendTx, classifyOpenSessionError("open session failed", lastOpenErr))
+		openErr := classifyOpenSessionError("open session failed", lastOpenErr)
+		// Some RPCs return revert data the router cannot decode, so a pool
+		// shortfall can show as a bare revert: a pool that now cannot cover
+		// the stake makes it one.
+		if fromPool && !mayLand && isUndecodedRevert(lastOpenErr) {
+			if available, err := s.delegateStakingFunding.GetAvailablePoolStake(ctx, addr, nil); err == nil && available.Cmp(stake) < 0 {
+				openErr = fmt.Errorf("%w: %w: the session needs %s, the pool of %s can stake %s", openErr, ErrPoolCapacity, stake, addr.Hex(), available)
+			}
+		}
+		return nil, mayLand, lib.WrapError(ErrSendTx, openErr)
 	}
 
 	if isAgent && s.authConfig != nil {

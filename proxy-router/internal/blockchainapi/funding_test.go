@@ -106,6 +106,26 @@ func TestFallBackToWallet(t *testing.T) {
 	}
 }
 
+// Only a revert the router could not decode sends a failed pool open to a
+// fresh pool read; a decoded revert names its own cause.
+func TestIsUndecodedRevert(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"revert data the RPC returned undecodable", errors.New("failed to build transaction: Error: VM Exception while processing transaction: reverted with an unrecognized custom error (return data: 0x2d656e3e)"), true},
+		{"decoded provider revert", fmt.Errorf("failed to build transaction: %w", lib.EVMError{Abi: abi.Error{Name: "SessionProviderSignatureMismatch"}}), false},
+		{"no Stage 1 cut", lib.WrapError(r.ErrStage1NotDeployed, errors.New("execution reverted: Diamond: selector is not registered")), false},
+		{"network error", errors.New("dial tcp: connection refused"), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, isUndecodedRevert(tc.err))
+		})
+	}
+}
+
 // A shortfall is a final 409, but an open whose tx may still be mined is not
 // final, even when a rebuild reverted for the pool: a client that took it for
 // final could retry with a new approval and open a second session.

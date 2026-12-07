@@ -148,6 +148,13 @@ func fallBackToWallet(auto bool, err error) bool {
 		!errors.Is(err, lib.ErrTxStillPending) && !errors.Is(err, lib.ErrEscalationFailed)
 }
 
+// isUndecodedRevert reports a revert the router could not decode: the RPC
+// returned its data in a shape the router does not read, or none at all.
+// Such a pool open is a shortfall only when a fresh pool read confirms it.
+func isUndecodedRevert(err error) bool {
+	return isExecutionReverted(err) && contractErrorName(err) == "" && !errors.Is(err, r.ErrStage1NotDeployed)
+}
+
 // approvalNamesUser reports whether a provider approval,
 // abi.encode(bidId, chainId, user, timestamp), names user. openSessionFromPool
 // rejects an approval for another user; openSession ignores the field.
