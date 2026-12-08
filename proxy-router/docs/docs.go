@@ -4612,6 +4612,13 @@ const docTemplate = `{
                 "attestationUrl": {
                     "type": "string"
                 },
+                "details": {
+                    "description": "Details carries scheme-specific facts about what was checked. It is\nserved on the authenticated status endpoint only and must never hold a\nsecret.",
+                    "type": "object",
+                    "additionalProperties": {
+                        "type": "string"
+                    }
+                },
                 "dockerComposeHash": {
                     "type": "string"
                 },
@@ -4619,6 +4626,10 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "modelId": {
+                    "type": "string"
+                },
+                "scheme": {
+                    "description": "Scheme names the verification path that produced the snapshot\n(SchemeSecretVM or a vendor scheme), so a reader can tell what \"passed\"\nstands for.",
                     "type": "string"
                 },
                 "status": {
@@ -6937,6 +6948,10 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "status": {
+                    "type": "string"
+                },
+                "teeScheme": {
+                    "description": "TeeScheme names the scheme this model's backend TEE attestation was\nchecked with (e.g. \"secretvm\", \"near\"), whether the check passed or\nnot. It is a label, never a URL or hostname. Absent when the model has\nno backend attestation result.",
                     "type": "string"
                 },
                 "video": {

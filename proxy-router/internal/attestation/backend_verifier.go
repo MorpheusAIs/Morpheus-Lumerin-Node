@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -59,6 +60,22 @@ type BackendAttestationSnapshot struct {
 	VMTemplateName    string                   `json:"vmTemplateName,omitempty"`
 	ArtifactsVersion  string                   `json:"artifactsVersion,omitempty"`
 	DockerComposeHash string                   `json:"dockerComposeHash,omitempty"`
+	// Scheme names the verification path that produced the snapshot
+	// (SchemeSecretVM or a vendor scheme), so a reader can tell what "passed"
+	// stands for.
+	Scheme string `json:"scheme,omitempty"`
+	// Details carries scheme-specific facts about what was checked. It is
+	// served on the authenticated status endpoint only and must never hold a
+	// secret.
+	Details map[string]string `json:"details,omitempty"`
+}
+
+// Clone returns a copy that shares no mutable state with the receiver, so a
+// caller cannot change a cached snapshot through the map it was handed.
+func (s *BackendAttestationSnapshot) Clone() *BackendAttestationSnapshot {
+	copied := *s
+	copied.Details = maps.Clone(s.Details)
+	return &copied
 }
 
 // BackendVerifier manages TEE attestation verification of LLM backend endpoints.
@@ -294,6 +311,7 @@ func (bv *BackendVerifier) AttestBackend(ctx context.Context, modelID string, at
 
 	snapshot := &BackendAttestationSnapshot{
 		ModelID:        modelID,
+		Scheme:         SchemeSecretVM,
 		AttestationURL: attestationURL,
 		CPUQuoteHash:   cpuHash,
 		GPUQuoteHash:   gpuHash,
@@ -404,8 +422,7 @@ func (bv *BackendVerifier) GetStatus(modelID string) *BackendAttestationSnapshot
 		return nil
 	}
 
-	copied := *snapshot
-	return &copied
+	return snapshot.Clone()
 }
 
 // GetAllStatuses returns attestation snapshots for all cached models.
@@ -415,10 +432,24 @@ func (bv *BackendVerifier) GetAllStatuses() map[string]*BackendAttestationSnapsh
 
 	result := make(map[string]*BackendAttestationSnapshot, len(bv.cache))
 	for k, v := range bv.cache {
-		copied := *v
-		result[k] = &copied
+		result[k] = v.Clone()
 	}
 	return result
+}
+
+// Name identifies this verifier as the SecretVM scheme for BackendDispatcher.
+func (bv *BackendVerifier) Name() string {
+	return SchemeSecretVM
+}
+
+// Forget drops the model's cached snapshot. The dispatcher calls it when the
+// model's backend belongs to another scheme, so a model that moved hosts
+// after a config reload is not re-verified against its old attestation URL.
+func (bv *BackendVerifier) Forget(modelID string) {
+	bv.mu.Lock()
+	defer bv.mu.Unlock()
+
+	delete(bv.cache, modelID)
 }
 
 // PinnedHTTPClient returns an HTTP client whose TLS transport is pinned to the
@@ -557,6 +588,7 @@ func (bv *BackendVerifier) storeFailure(modelID, attestationURL, errMsg string) 
 
 	bv.cache[modelID] = &BackendAttestationSnapshot{
 		ModelID:        modelID,
+		Scheme:         SchemeSecretVM,
 		AttestationURL: attestationURL,
 		Status:         StatusFailed,
 		Error:          errMsg,

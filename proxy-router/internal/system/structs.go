@@ -92,6 +92,11 @@ type ModelHealthReport struct {
 	// defaults and the quote weights a consumer needs before it opens a
 	// session. Absent for every other model.
 	Video *videojob.Guide `json:"video,omitempty"`
+	// TeeScheme names the scheme this model's backend TEE attestation was
+	// checked with (e.g. "secretvm", "near"), whether the check passed or
+	// not. It is a label, never a URL or hostname. Absent when the model has
+	// no backend attestation result.
+	TeeScheme string `json:"teeScheme,omitempty"`
 }
 
 const (

@@ -20,6 +20,8 @@ C-Node (v6.0.0+) ──── Phase 1 ────▶ P-Node -tee image (v7.0.0+
 
 This document describes **Phase 2 only** — the verification performed **by the P-Node** (the provider's proxy-router running inside its own TEE) **against its backend LLM**. Phase 1 (consumer verifying the P-Node) is documented in the [TEE reference](/providers/full/tee-reference).
 
+It covers a backend running on SecretVM. A model whose `apiUrl` points at NEAR AI Cloud is verified differently; see [NEAR AI Cloud as a TEE backend](/providers/full/near-backend).
+
 Phase 2 is entirely self-contained inside the P-Node: the consumer never talks to the backend LLM directly and never sees the backend's attestation quote. The consumer trusts Phase 2 transitively, because it has already attested (in Phase 1) that the P-Node is running the exact `-tee` binary that implements Phase 2 faithfully. This is why **a v6.0.0+ consumer paired with a v7.0.0+ provider gains all Phase 2 guarantees without any client-side change**.
 
 ## Overview
@@ -289,7 +291,7 @@ Use this endpoint for monitoring and operational visibility into the TEE verific
 
 ## Architecture
 
-All TEE verification code resides in `proxy-router/internal/attestation/`:
+SecretVM backend verification code resides in `proxy-router/internal/attestation/`, where `backend_dispatcher.go` also picks each model's verification scheme from its `apiUrl`; the NEAR AI Cloud scheme is in `proxy-router/internal/nearai/` (see [NEAR AI Cloud as a TEE backend](/providers/full/near-backend)):
 
 | File | Component | Responsibility |
 |------|-----------|---------------|

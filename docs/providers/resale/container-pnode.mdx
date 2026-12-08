@@ -17,7 +17,7 @@ For full mechanics (volumes, env files, ports, build), follow [Provider Docker](
 | `apiUrl` | Internal/private model URL | Upstream's chat-completions URL (a hosted video vendor: its API base, see [Hosted video models](/providers/full/model-setup#hosted-video-models)) |
 | `apiKey` | Usually omitted | Required (your upstream account key) |
 | `concurrentSlots` | Bound by your hardware | Bound by your upstream rate limits |
-| Model `tee` tag | Optional (for TEE) | Don't use — you can't attest the upstream |
+| Model `tee` tag | Optional (for TEE) | Don't use — you can't attest the upstream (NEAR AI Cloud is the exception, from a `-tee` P-Node: see [NEAR AI Cloud as a TEE backend](/providers/full/near-backend)) |
 | `endpoint` (on-chain) | Same | Same — must be publicly reachable |
 | Subnet provider stake | Same `10000` MOR if applicable | Same |
 

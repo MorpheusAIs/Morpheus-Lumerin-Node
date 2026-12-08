@@ -63,11 +63,25 @@ definitions:
         type: string
       attestationUrl:
         type: string
+      details:
+        additionalProperties:
+          type: string
+        description: |-
+          Details carries scheme-specific facts about what was checked. It is
+          served on the authenticated status endpoint only and must never hold a
+          secret.
+        type: object
       dockerComposeHash:
         type: string
       error:
         type: string
       modelId:
+        type: string
+      scheme:
+        description: |-
+          Scheme names the verification path that produced the snapshot
+          (SchemeSecretVM or a vendor scheme), so a reader can tell what "passed"
+          stands for.
         type: string
       status:
         $ref: '#/definitions/attestation.BackendAttestationStatus'
@@ -1705,6 +1719,13 @@ definitions:
       promptCorrect:
         type: boolean
       status:
+        type: string
+      teeScheme:
+        description: |-
+          TeeScheme names the scheme this model's backend TEE attestation was
+          checked with (e.g. "secretvm", "near"), whether the check passed or
+          not. It is a label, never a URL or hostname. Absent when the model has
+          no backend attestation result.
         type: string
       video:
         allOf:

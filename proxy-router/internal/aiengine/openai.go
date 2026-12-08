@@ -513,8 +513,11 @@ func (a *OpenAI) ApiType() string {
 	return API_TYPE_OPENAI
 }
 
+// isStreamFinished is true only for the terminator itself. A chunk whose
+// content merely contains the text "[DONE]" is a chunk like any other: taking
+// it for the end would cut the answer short and report it as complete.
 func isStreamFinished(data string) bool {
-	return strings.Index(data, StreamDone) != -1
+	return strings.TrimSpace(data) == StreamDone
 }
 
 func isContentTypeStream(header http.Header) bool {

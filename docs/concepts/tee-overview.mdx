@@ -39,6 +39,8 @@ Phase 2 runs **entirely inside the provider's P-Node**. For each `tee`-tagged mo
 - MRTD + RTMR0-2 are looked up in the published SecretVM TDX artifact registry to confirm firmware/VM/kernel/initramfs.
 - Per-model attestation state is exposed on `GET /v1/models/attestation` for monitoring and forensics.
 
+The backend can also be **NEAR AI Cloud**: the P-Node verifies NEAR's Gateway and model TEEs, encrypts the conversation to the attested model key, and checks a signed receipt for every answer. See [NEAR AI Cloud as a TEE backend](/providers/full/near-backend).
+
 ## What it does *not* prove
 
 - It does **not** prove the *quality* of the model's output. TEE attests the *software*, not the *answer*.
