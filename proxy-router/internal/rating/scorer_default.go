@@ -65,8 +65,10 @@ func successScore(args *ScoreInput) float64 {
 }
 
 func stakeScore(args *ScoreInput) float64 {
-	// normalize provider stake value to the range [0, 10x min stake]
-	return normMinMax(args.ProviderStake.Int64(), args.MinStake.Int64(), 10*args.MinStake.Int64())
+	// normalize provider stake value to the range [min stake, 10x min stake]
+	// compared as big.Int: Int64() keeps only the low 64 bits, so a stake above 2^63 wei (~9.22 MOR) would wrap
+	maxStake := new(big.Int).Mul(args.MinStake, big.NewInt(10))
+	return normMinMaxBig(args.ProviderStake, args.MinStake, maxStake)
 }
 
 func priceAdjust(score float64, pricePerSecond *big.Int) float64 {
