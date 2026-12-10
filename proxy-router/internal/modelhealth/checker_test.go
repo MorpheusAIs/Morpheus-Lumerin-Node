@@ -668,6 +668,20 @@ func TestCheckAllTeeModelAttestationGate(t *testing.T) {
 		require.Equal(t, 1, tee.reattested[modelLLM.Hex()])
 	})
 
+	t.Run("a NEAR relay model is probed without attestation", func(t *testing.T) {
+		tee := &mockTeeStatus{}
+		deps := teeDeps(tee)
+		deps.configs = map[common.Hash]config.ModelConfig{modelLLM: {ApiType: aiengine.API_TYPE_NEAR_RELAY}}
+		checker := newTestChecker(deps)
+		checker.firstTeeSweepDone = true
+
+		checker.checkAll(context.Background(), common.Address{})
+
+		llm := reportByID(t, checker.GetReports(), modelLLM)
+		require.Equal(t, system.ModelHealthStatusHealthy, llm.Status)
+		require.Empty(t, tee.reattested)
+	})
+
 	t.Run("no TEE status provider probes normally", func(t *testing.T) {
 		deps := teeDeps(nil)
 		checker := newTestChecker(deps)

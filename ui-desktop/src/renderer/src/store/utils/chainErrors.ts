@@ -137,6 +137,17 @@ export function explainChainError(error: unknown): FriendlyError {
     };
   }
 
+  // ---- NEAR's rate limit ---------------------------------------------------
+  // NEAR answers only a few requests for its TEE evidence at a time. The same
+  // text can come from a prompt, so nothing is said about MOR.
+  if (msg.includes('nearai:') && msg.includes('status 429')) {
+    return {
+      message: 'NEAR is busy and refused the request.',
+      hint: 'Wait a moment and try again.',
+      raw,
+    };
+  }
+
   // ---- Rate limiting -------------------------------------------------------
   if (
     msg.includes('429') ||

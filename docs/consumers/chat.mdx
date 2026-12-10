@@ -80,6 +80,57 @@ Structured decision / System One models use a separate route — see [Decisions]
 
 Video models (`ModelType` `VIDEO`) take jobs, not prompts: you quote a job, open a session on the quoted bid for the quoted length, submit the job on that session and poll for the clip. See [Video generation](/consumers/video) (`POST /v1/video/quote`, `POST /v1/video/jobs`). The provider refuses chat, audio, embeddings and Decisions requests on a video model.
 
+## Models served through NEAR
+
+Some `tee` models run in the TEEs of NEAR AI Cloud, and a provider only passes the bytes on ([NEAR AI Cloud relay](/providers/full/near-backend)). Your own node checks NEAR's TEEs and encrypts every prompt for the model inside them. The provider cannot read your prompts or the answers.
+
+You do not set anything up. Your node learns from the provider how the model is served and picks the right way itself. You do need a MorpheusUI or proxy-router release that supports NEAR relays. Older releases and mobile apps cannot open a session on these models yet.
+
+What is different from other chat models:
+
+- **Opening a session can take minutes.** Your node checks NEAR before it locks any MOR, for up to 3 minutes per provider. It reuses a passed check for one hour, so the next session opens faster. When the hour is over, the next prompt waits for a new check.
+- **Chat completions only.** Audio, embeddings, Decisions, video and agent tools are refused.
+- **Media must be inside the request.** Every `image_url`, `audio_url` or `video_url` must be a `data:` URL. A web link is refused with `400`, because NEAR would have to download it and the link would leave the TEE.
+- **Only tools of type `function`.** Other types are refused with `400`, because NEAR would run them itself and could send your text to another service.
+- **About 15 MiB per request**, attachments included.
+- **Your computer's clock must be right.** NEAR refuses a request when the clock is off by more than 5 minutes.
+- **Your network must reach NVIDIA.** Your node asks NVIDIA's attestation service at `nras.attestation.nvidia.com` to confirm the graphics cards. NVIDIA refuses some networks. On such a network you cannot use these models.
+- **No way around a failed check.** You get an error, and the prompt is not sent in another way.
+
+The protection has limits. Read [what stays visible](/providers/full/near-backend#what-stays-visible) and the [limits](/providers/full/near-backend#limits). Error messages are explained in [Troubleshooting](/consumers/troubleshooting#near-session-does-not-open-or-a-prompt-is-refused).
+
+### See whether the answer is proven
+
+NEAR's model signs a receipt for every answer. Your node checks it after the answer has arrived, for up to 20 seconds. The next prompt of the session waits for that check. Ask your node for the result:
+
+```bash
+curl 'http://localhost:8082/proxy/sessions/<sessionId>/tee' \
+  -H 'Authorization: Basic YWRtaW46YWRtaW4='
+```
+
+```json
+{
+  "teeMode": "near-ohttp",
+  "servedModel": "z-ai/glm-5.3-flash",
+  "lastReply": { "id": "chatcmpl-…", "receipt": "verified" }
+}
+```
+
+- `verified`: the checked model signed exactly this exchange.
+- `unverified`: there was no receipt to check, for example because you stopped the answer, or your node stopped before the check ended. The session goes on.
+- `failed`: the receipt is wrong. Do not trust the last answer. The session takes no more prompts, so close it and open a new one.
+- `pending`: the check is still running.
+
+MorpheusUI shows this in the chat. The badge in the header names NEAR AI and the model, and an answer without a verified receipt is marked as unverified. The mark is not kept when you reopen a chat from the history. A blocked session always shows a notice with a button that closes it.
+
+`servedModel` is the NEAR model that answered. The provider chooses it, so compare it with the model you wanted. All fields are in [API endpoints](/reference/api-endpoints#session-tee-status).
+
+### Use the session on one device
+
+<Warning>
+Use a NEAR session only on the device that opened it. While it is open, do not use the same wallet on another device or in a mobile app. The other device does not know that the session must go through the relay. It may send a prompt to the provider without this protection. An honest provider refuses such a prompt, but a dishonest one could read it.
+</Warning>
+
 ## Closing a session early
 
 Always close manually if you are finished well before the session timer expires. Unused stake returns to your wallet on close; the used stipend day-locks until the next UTC day (`withdrawUserStakes`). See [Sessions: stake, close, claim](/concepts/sessions-stake-close-recover). On a video session, wait until every job shows a final status: an early close withholds clips not delivered yet ([Video generation](/consumers/video#close-the-session)).

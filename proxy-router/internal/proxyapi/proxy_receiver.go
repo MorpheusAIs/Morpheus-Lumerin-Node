@@ -25,22 +25,6 @@ type BackendTEEVerifier interface {
 	FastVerifyBackend(ctx context.Context, modelID string) error
 }
 
-// chatOnlyChecker is implemented by a backend verifier that knows which
-// backends can protect chat completions only.
-type chatOnlyChecker interface {
-	ChatOnlyBackend(modelID string) bool
-}
-
-// chatOnlyEndpointChecker answers the same for an apiUrl the caller has
-// already read from the model's config.
-type chatOnlyEndpointChecker interface {
-	ChatOnlyEndpoint(apiURL string) bool
-}
-
-// ErrChatOnlyBackend refuses a request that is not a chat completion for a
-// model whose backend serves nothing else.
-var ErrChatOnlyBackend = errors.New("this model's backend serves chat completions only")
-
 // ModelHealthTracker receives live health signals from real session traffic
 // so the model health self-report reflects failures immediately instead of
 // waiting for the next scheduled probe sweep (implemented by
@@ -140,13 +124,6 @@ func (s *ProxyReceiver) trackPromptResult(modelID common.Hash, transportErr erro
 		return
 	}
 	s.modelHealth.ReportPromptSuccess(modelID)
-}
-
-// chatOnlyBackend reports whether the model's backend may be sent chat
-// completions only. Without a verifier that knows, no backend is chat-only.
-func (s *ProxyReceiver) chatOnlyBackend(modelID string) bool {
-	checker, ok := s.backendVerifier.(chatOnlyChecker)
-	return ok && checker.ChatOnlyBackend(modelID)
 }
 
 func (s *ProxyReceiver) isTeeModel(ctx context.Context, modelID common.Hash) bool {
@@ -483,13 +460,6 @@ func (s *ProxyReceiver) SessionPrompt(ctx context.Context, requestID string, use
 		defer func() { _ = SafeRemoveManagedAudioPath(audioTranscriptionReq.FilePath) }()
 	}
 
-	// Refused before the backend is touched, and before trackPromptResult: the
-	// request type is the consumer's choice, so a refusal must not count
-	// against the model's health.
-	if chatReq == nil && s.chatOnlyBackend(session.ModelID().Hex()) {
-		return handleError(ErrChatOnlyBackend, "request type not supported", sourceLog)
-	}
-
 	if s.backendVerifier != nil && session.IsTee() {
 		if verifyErr := s.backendVerifier.FastVerifyBackend(ctx, session.ModelID().Hex()); verifyErr != nil {
 			if s.modelHealth != nil {
@@ -561,7 +531,16 @@ func (s *ProxyReceiver) SessionRequest(ctx context.Context, msgID string, reqID 
 
 	modelID := bid.ModelAgentId.String()
 
-	if s.backendVerifier != nil && s.isTeeModel(ctx, bid.ModelAgentId) {
+	isNear := s.isNearModel(bid.ModelAgentId)
+	if isNear && req.Relay == "" {
+		return nil, ErrNearRelayOnly
+	}
+	if !isNear && req.Relay != "" {
+		return nil, ErrNotNearRelay
+	}
+
+	// The consumer itself verifies the backend of a NEAR model.
+	if !isNear && s.backendVerifier != nil && s.isTeeModel(ctx, bid.ModelAgentId) {
 		if err := s.backendVerifier.FastVerifyBackend(ctx, modelID); err != nil {
 			if s.modelHealth != nil {
 				s.modelHealth.ReportTeeFailure(bid.ModelAgentId)

@@ -33,6 +33,8 @@ export const queryKeys = {
   sessionDurationBounds: ['sessionDurationBounds'] as const,
   // raw on-chain user sessions (paginated) — shared by Chat + Wallet
   sessions: (address?: string) => ['sessions', address ?? ''] as const,
+  // How a session was opened and the signature check of its last reply.
+  sessionTee: (sessionId?: string) => ['sessionTee', sessionId ?? ''] as const,
   // saved chat-history titles (local proxy-router index)
   chatTitles: ['chatTitles'] as const,
   // wallet ETH/MOR balances (+ MOR rate)

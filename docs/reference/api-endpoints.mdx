@@ -317,6 +317,40 @@ Response includes the on-chain transaction hash.
 
 ---
 
+## Session TEE status
+
+`GET /proxy/sessions/:id/tee` — permission `chat`
+
+Returns how your node opened the session and, for a session served through a [NEAR relay](/providers/full/near-backend), which model gave the last answer and whether its receipt was verified.
+
+```bash
+curl 'http://localhost:8082/proxy/sessions/0x…/tee' \
+  --header 'Authorization: Basic YWRtaW46YWRtaW4='
+```
+
+```json
+{
+  "teeMode": "near-ohttp",
+  "servedModel": "z-ai/glm-5.3-flash",
+  "lastReply": { "id": "chatcmpl-…", "receipt": "verified" }
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `teeMode` | `near-ohttp`: opened through a NEAR relay. `secretvm`: opened the regular way, with a check of the provider's SecretVM. Empty: not a TEE session, or this node does not know, for example because another device or an older release opened it |
+| `servedModel` | The NEAR model id of the last answer. Only on a NEAR session, and only after the first answer |
+| `lastReply.id` | The completion id of the last answer. Absent while the receipt is `pending` |
+| `lastReply.receipt` | `pending`, `verified`, `unverified` (no receipt could be checked, or the node stopped before the check ended) or `failed` (the receipt is wrong) |
+
+The receipt is checked after the answer has arrived, for up to 20 seconds. Poll until it is no longer `pending`. After `failed` the session refuses every further prompt, also after a restart: close it and open a new one. To see whether a session goes through NEAR, look for `lastReply` as well as `teeMode`, because `teeMode` can be empty on such a session.
+
+Errors: `400` the id is not 32 bytes of hex, `404` unknown session or a release without this endpoint.
+
+On a NEAR session only `POST /v1/chat/completions` works. The other content endpoints answer with an error. What else is different: [Models served through NEAR](/consumers/chat#models-served-through-near).
+
+---
+
 ## List sessions for a wallet
 
 `GET /blockchain/sessions/user?user=0x…&offset=0&limit=20&order=desc`

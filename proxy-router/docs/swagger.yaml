@@ -63,25 +63,11 @@ definitions:
         type: string
       attestationUrl:
         type: string
-      details:
-        additionalProperties:
-          type: string
-        description: |-
-          Details carries scheme-specific facts about what was checked. It is
-          served on the authenticated status endpoint only and must never hold a
-          secret.
-        type: object
       dockerComposeHash:
         type: string
       error:
         type: string
       modelId:
-        type: string
-      scheme:
-        description: |-
-          Scheme names the verification path that produced the snapshot
-          (SchemeSecretVM or a vendor scheme), so a reader can tell what "passed"
-          stands for.
         type: string
       status:
         $ref: '#/definitions/attestation.BackendAttestationStatus'
@@ -744,6 +730,39 @@ definitions:
     properties:
       result:
         type: boolean
+    type: object
+  proxyapi.SessionTeeReply:
+    properties:
+      id:
+        description: ID is the completion id, absent while the receipt is pending
+        type: string
+      receipt:
+        description: Receipt is the check of the model's signature over the reply.
+          After failed the session takes no more prompts
+        enum:
+        - pending
+        - verified
+        - unverified
+        - failed
+        type: string
+    type: object
+  proxyapi.SessionTeeRes:
+    properties:
+      lastReply:
+        allOf:
+        - $ref: '#/definitions/proxyapi.SessionTeeReply'
+        description: LastReply is absent until the first reply. Only on a session
+          served through a NEAR relay
+      servedModel:
+        description: ServedModel is the NEAR model id of the last reply. Only on a
+          session served through a NEAR relay
+        example: z-ai/glm-5.3-flash
+        type: string
+      teeMode:
+        description: 'TeeMode is how the session was opened: near-ohttp, secretvm,
+          or empty when unknown or not a TEE session'
+        example: near-ohttp
+        type: string
     type: object
   proxyapi.UpdateChatTitleReq:
     properties:
@@ -1718,14 +1737,13 @@ definitions:
         type: string
       promptCorrect:
         type: boolean
-      status:
-        type: string
-      teeScheme:
+      relayStatus:
         description: |-
-          TeeScheme names the scheme this model's backend TEE attestation was
-          checked with (e.g. "secretvm", "near"), whether the check passed or
-          not. It is a label, never a URL or hostname. Absent when the model has
-          no backend attestation result.
+          RelayStatus marks a NEAR relay model and is set only in the pong. It holds
+          the model's real status there, while Status is tee_unverified, so that a
+          consumer without a NEAR client skips the model.
+        type: string
+      status:
         type: string
       video:
         allOf:
@@ -4301,6 +4319,37 @@ paths:
       summary: Get Provider Claimable Balance
       tags:
       - sessions
+  /proxy/sessions/{id}/tee:
+    get:
+      description: Returns how the session was opened and, for a session served through
+        a NEAR relay, the model that served the last reply and the state of its receipt
+        check
+      parameters:
+      - description: Session ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/proxyapi.SessionTeeRes'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/structs.ErrRes'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/structs.ErrRes'
+      security:
+      - BasicAuth: []
+      summary: Get TEE status of a session
+      tags:
+      - chat
   /proxy/sessions/initiate:
     post:
       description: sends a handshake to the provider

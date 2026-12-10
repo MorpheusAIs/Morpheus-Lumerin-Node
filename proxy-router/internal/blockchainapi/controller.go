@@ -742,7 +742,7 @@ func (c *BlockchainController) openSession(ctx *gin.Context) {
 	}
 	usernameStr := username.(string)
 
-	sessionId, err := c.service.OpenSession(ctx, reqPayload.Approval, reqPayload.ApprovalSig, reqPayload.Stake.Unpack(), reqPayload.DirectPayment, reqPayload.FromPool, usernameStr, false)
+	sessionId, err := c.service.OpenSession(ctx, reqPayload.Approval, reqPayload.ApprovalSig, reqPayload.Stake.Unpack(), reqPayload.DirectPayment, reqPayload.FromPool, usernameStr, false, "")
 	if err != nil {
 		c.log.Error(err)
 		ctx.JSON(stage1ErrorStatus(err), structs.ErrRes{Error: err.Error()})

@@ -139,6 +139,7 @@ const withChatState = (WrappedComponent: ComponentType<any>) => {
       isDirectPay = false,
       bidId,
       provider,
+      isTee = false,
     }) => {
       this.context.toast('info', 'Checking and opening session…');
       try {
@@ -151,6 +152,7 @@ const withChatState = (WrappedComponent: ComponentType<any>) => {
           directPayment: isDirectPay,
           bidId,
           provider,
+          isTee,
         });
         if (dataResponse?.existingSessionID) {
           this.context.toast(

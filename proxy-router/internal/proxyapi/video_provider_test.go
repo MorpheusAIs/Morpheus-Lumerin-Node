@@ -144,6 +144,7 @@ const (
 type videoHarnessOpts struct {
 	apiType   string // default byteplus-video
 	modelName string // default test-seedance
+	apiKey    string // default videoTestVendorKey
 	endsAt    time.Time
 	// providerAddr overrides the session's provider (default: this node)
 	providerAddr *common.Address
@@ -158,12 +159,16 @@ type videoHarnessOpts struct {
 type videoTestChainSessions struct {
 	mu      sync.Mutex
 	session *structs.Session
+	bid     *structs.Bid
 	err     error
 	reads   int
 }
 
 func (c *videoTestChainSessions) GetBidByID(context.Context, common.Hash) (*structs.Bid, error) {
-	return nil, errors.New("not used by video jobs")
+	if c.bid == nil {
+		return nil, errors.New("not used by video jobs")
+	}
+	return c.bid, nil
 }
 
 func (c *videoTestChainSessions) GetSession(_ context.Context, _ common.Hash) (*structs.Session, error) {
@@ -208,6 +213,9 @@ func newVideoHarness(t *testing.T, o videoHarnessOpts) *videoHarness {
 	if o.modelName == "" {
 		o.modelName = "test-seedance"
 	}
+	if o.apiKey == "" {
+		o.apiKey = videoTestVendorKey
+	}
 	if o.endsAt.IsZero() {
 		o.endsAt = time.Now().Add(2 * time.Hour)
 	}
@@ -245,7 +253,7 @@ func newVideoHarness(t *testing.T, o videoHarnessOpts) *videoHarness {
 	}))
 
 	entry := `{"modelId":"` + modelID.Hex() + `","modelName":"` + o.modelName + `","apiType":"` + o.apiType +
-		`","apiUrl":"` + vendor.srv.URL + `","apiKey":"` + videoTestVendorKey + `"`
+		`","apiUrl":"` + vendor.srv.URL + `","apiKey":"` + o.apiKey + `"`
 	entry += `}`
 	content := `{"models":[` + entry + `]}`
 

@@ -293,6 +293,7 @@ func start() error {
 	// owner(), matching SessionSettlement._isValidProviderReceipt's contract-owner branch.
 	providerAuthResolver := proxyapi.NewProviderAuthResolver(ethClient)
 	proxyRouterApi.SetProviderAuthResolver(providerAuthResolver)
+	proxyRouterApi.SetNearClient(nearai.NewClient(appLog.Named("NEAR")))
 	explorer := blockchainapi.NewBlockscoutApiV2Client(cfg.Blockchain.BlockscoutApiUrl, log.Named("INDEXER"))
 	var teeVerifier *attestation.Verifier
 	if cfg.TEE.PortalURL != "" || cfg.TEE.ImageRepo != "" {
@@ -353,40 +354,12 @@ func start() error {
 		sevArtifactRegistry,
 		appLog.Named("BACKEND_TEE"),
 	)
-
-	// NEAR AI Cloud backends are verified by their own scheme. Both resolvers
-	// read the live models config with the same lookup the adapter uses, so a
-	// config reload takes effect on the next call and the scheme is always
-	// chosen for the URL the request will go to.
-	nearVerifier := nearai.NewVerifier(nearai.Options{
-		Log: appLog.Named("NEAR_TEE"),
-		Models: func(modelID string) (nearai.ModelInfo, bool) {
-			mc := modelConfigLoader.ModelConfigFromID(modelID)
-			if mc.ApiURL == "" {
-				return nearai.ModelInfo{}, false
-			}
-			return nearai.ModelInfo{UpstreamModel: mc.ModelName, APIURL: mc.ApiURL, APIKey: mc.ApiKey}, true
-		},
-	})
-	// The dispatcher stands in for the single verifier everywhere below. It is
-	// passed as the pointer the constructor returned, never as a nil of its
-	// type, which would get past the consumers' "is a verifier set" checks.
-	backendDispatcher := attestation.NewBackendDispatcher(
-		backendVerifier,
-		[]attestation.BackendScheme{nearVerifier},
-		func(modelID string) string {
-			return modelConfigLoader.ModelConfigFromID(modelID).ApiURL
-		},
-		appLog.Named("BACKEND_TEE"),
-	)
-	// Every adapter the engine builds takes its HTTP client from the
-	// dispatcher, so the only way from an adapter to a NEAR backend is the
-	// NEAR client.
-	aiEngine.SetBackendHTTPClientProvider(backendDispatcher)
-
 	// Startup pre-flight: attest models that have "tee" tag on-chain
 	modelIDs, modelConfigs := modelConfigLoader.GetAll()
 	for i, mc := range modelConfigs {
+		if mc.ApiType == aiengine.API_TYPE_NEAR_RELAY {
+			continue // consumers verify NEAR themselves
+		}
 		tags, err := blockchainApi.GetModelTags(context.Background(), modelIDs[i])
 		if err != nil {
 			appLog.Debugf("cannot fetch model %s tags from blockchain: %s", modelIDs[i].Hex(), err)
@@ -395,7 +368,12 @@ func start() error {
 		if !blockchainapi.IsTeeModel(tags) {
 			continue
 		}
-		if err := backendDispatcher.ReattestBackend(context.Background(), modelIDs[i].Hex(), mc.ApiURL); err != nil {
+		attestURL, err := backendVerifier.ResolveAttestationURL(context.Background(), mc.ApiURL)
+		if err != nil {
+			appLog.Warnf("cannot derive attestation URL for model %s: %s", modelIDs[i].Hex(), err)
+			continue
+		}
+		if err := backendVerifier.AttestBackend(context.Background(), modelIDs[i].Hex(), attestURL); err != nil {
 			appLog.Warnf("startup backend attestation failed for model %s (%s): %s", modelIDs[i].Hex(), mc.ModelName, err)
 		}
 	}
@@ -413,7 +391,7 @@ func start() error {
 		ipfsManager = proxyapi.NewIpfsManager(cfg.IPFS.Address, appLog)
 	}
 	proxyController := proxyapi.NewProxyController(proxyRouterApi, aiEngine, chatStorage, *cfg.Proxy.StoreChatContext.Bool, *cfg.Proxy.ForwardChatContext.Bool, *authCfg, ipfsManager, log)
-	proxyController.SetBackendAttestationStatus(backendDispatcher)
+	proxyController.SetBackendAttestationStatus(backendVerifier)
 	proxyController.SetIPFSAllowedDirs(cfg.IPFS.AllowedDirs)
 	// Video job watchers live on the app context, not the proxy run loop, so
 	// a wallet key change does not drop them.
@@ -447,7 +425,7 @@ func start() error {
 			Bids:         blockchainApi,
 			Models:       blockchainApi,
 			ModelConfigs: modelConfigLoader,
-			TeeStatus:    backendDispatcher,
+			TeeStatus:    backendVerifier,
 			ApiDetect:    apiDetect,
 			ApiDetectTTL: cfg.Proxy.ModelApiDetectTTL,
 			// Inference-traffic probes (design contract §5): opt-in, they
@@ -456,12 +434,6 @@ func start() error {
 			ProbeCapabilities: cfg.Proxy.ModelApiProbeCapabilities,
 		}, cfg.Proxy.ModelHealthCheckInterval, cfg.Proxy.ModelHealthCheckTimeout, cfg.Proxy.ModelHealthCheckProbeDelay, cfg.Proxy.ModelHealthMaxConsecErrors, appLog)
 		modelHealthReporter = modelHealthChecker
-
-		// A failed receipt is found after the response was delivered, outside
-		// any request, so the verifier reports it to the checker itself.
-		nearVerifier.SetTeeFailureReporter(func(modelID string) {
-			modelHealthChecker.ReportTeeFailure(common.HexToHash(modelID))
-		})
 	}
 
 	systemController := system.NewSystemController(&cfg, wallet, rpcClientStore, sysConfig, appStartTime, chainID, appLog, ethConnectionValidator, *authCfg, storage, modelHealthReporter)
@@ -482,7 +454,7 @@ func start() error {
 
 	appLog.Infof("API docs available at %s/swagger/index.html", cfg.Web.PublicUrl)
 
-	proxy := proxyctl.NewProxyCtl(eventListener, wallet, chainID, appLog, tcpLog, cfg.Proxy.Address, sessionStorage, modelConfigLoader, valid, aiEngine, blockchainApi, sessionRepo, sessionExpiryHandler, backendDispatcher, modelHealthChecker)
+	proxy := proxyctl.NewProxyCtl(eventListener, wallet, chainID, appLog, tcpLog, cfg.Proxy.Address, sessionStorage, modelConfigLoader, valid, aiEngine, blockchainApi, sessionRepo, sessionExpiryHandler, backendVerifier, modelHealthChecker)
 	// Same resolver the consumer side uses: lets a contract-provider node
 	// (signing as owner()) accept sessions opened against the contract address.
 	proxy.SetProviderAuthResolver(providerAuthResolver)

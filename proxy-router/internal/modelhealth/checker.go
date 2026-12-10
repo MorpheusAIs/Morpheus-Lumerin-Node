@@ -533,7 +533,10 @@ func (c *Checker) checkModel(ctx context.Context, modelID common.Hash, bidID com
 	// attestation does not pass cannot serve sessions (session requests are
 	// rejected by the receiver), so it is reported as tee_unverified and the
 	// backend probe is skipped.
-	if modelMeta.isTee && c.deps.TeeStatus != nil {
+	//
+	// A NEAR relay model is not attested here: its consumers verify NEAR
+	// themselves. Its probe tells whether the key, the credits and the model work.
+	if modelMeta.isTee && c.deps.TeeStatus != nil && cfg.ApiType != aiengine.API_TYPE_NEAR_RELAY {
 		if reattestTee {
 			attestCtx, cancel := context.WithTimeout(ctx, c.timeout)
 			if err := c.deps.TeeStatus.ReattestBackend(attestCtx, modelID.Hex(), cfg.ApiURL); err != nil {
@@ -543,23 +546,11 @@ func (c *Checker) checkModel(ctx context.Context, modelID common.Hash, bidID com
 		}
 
 		snapshot := c.deps.TeeStatus.GetStatus(modelID.Hex())
-		if snapshot != nil {
-			// Only the scheme's name is public: the snapshot's error text and
-			// details can hold backend URLs.
-			report.TeeScheme = snapshot.Scheme
-		}
 		if snapshot == nil || snapshot.Status != attestation.StatusPassed {
 			c.log.Warnf("model %s: backend TEE attestation is not passed, reporting tee_unverified", lib.Short(modelID))
 			report.Status = system.ModelHealthStatusTeeUnverified
 			report.ErrorKind = system.ModelHealthErrorTeeAttestation
 			return
-		}
-	} else if c.deps.TeeStatus != nil {
-		// A vendor scheme verifies its backends whatever the tags say, so a
-		// model without the tee tag can have a snapshot too. Its scheme is
-		// published; the gate above stays for tagged models.
-		if snapshot := c.deps.TeeStatus.GetStatus(modelID.Hex()); snapshot != nil {
-			report.TeeScheme = snapshot.Scheme
 		}
 	}
 

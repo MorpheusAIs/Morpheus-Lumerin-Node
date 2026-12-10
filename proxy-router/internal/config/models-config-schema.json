@@ -22,9 +22,9 @@
           },
           "apiType": {
             "title": "API Type",
-            "description": "Defines the type of API to be used with this model. renderful and byteplus-video are hosted video job vendors: apiUrl is the vendor API base (https://api.renderful.ai/api/v1, https://ark.ap-southeast.bytepluses.com/api/v3), modelName the vendor model id, and the model serves video jobs (POST /v1/video/jobs on the consumer), never chat.",
+            "description": "Defines the type of API to be used with this model. renderful and byteplus-video are hosted video job vendors: apiUrl is the vendor API base (https://api.renderful.ai/api/v1, https://ark.ap-southeast.bytepluses.com/api/v3), modelName the vendor model id, and the model serves video jobs (POST /v1/video/jobs on the consumer), never chat. near-relay is a NEAR AI Cloud TEE model that consumers verify and encrypt to themselves, while this node forwards bytes it cannot read: apiUrl is https://cloud-api.near.ai/v1/chat/completions, modelName the NEAR model id, apiKey the NEAR API key, the model needs the tee tag on chain, and apiStack is ignored. It serves chat completions only.",
             "type": "string",
-            "enum": ["openai", "claudeai", "prodia-sd", "prodia-sdxl", "prodia-v2", "hyperbolic-sd", "decisions", "renderful", "byteplus-video"]
+            "enum": ["openai", "near-relay", "claudeai", "prodia-sd", "prodia-sdxl", "prodia-v2", "hyperbolic-sd", "decisions", "renderful", "byteplus-video"]
           },
           "apiStack": {
             "title": "API Stack",

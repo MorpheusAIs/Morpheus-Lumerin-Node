@@ -303,6 +303,25 @@ The attest-tool output should match `measurements.intel_tdx.rtmr3`; the dstack o
 
 See the conceptual breakdown in [TEE overview](/concepts/tee-overview), which mirrors and summarizes the per-phase guarantees and remaining gaps documented here.
 
+## NEAR relay messages (MOR-RPC)
+
+Everything above is about SecretVM. A [NEAR relay](/providers/full/near-backend) model needs no SecretVM and no `-tee` image. The consumer's proxy-router verifies NEAR AI Cloud and sends encrypted bytes through the P-Node. This section is for developers who work with MOR-RPC, the protocol between the two proxy-routers on `:3333`.
+
+| Method | Signed | What the P-Node does |
+|---|---|---|
+| `network.relay.describe` | Answer, by the provider's key | Says whether it relays the model in `modelid`. `scheme` is `near-ohttp`, or empty if it does not. `upstream` is the NEAR model id, and `keyconfig` is NEAR's own signed encryption key config, passed on unchanged |
+| `network.relay` | No | Posts `body` to `https://cloud-api.near.ai/ohttp` **without** an API key and returns the answer. The consumer fetches NEAR's proofs this way. Limited to 1 minute |
+| `session.relay` | Request, by the session user's key | Checks the session and the signature, then posts `body` to the same URL **with** the model's API key. It carries chats and receipts, one at a time per session. Limited to 30 minutes |
+
+- `body` is an OHTTP request in base64. The P-Node cannot open it.
+- Both relay methods answer with a row of results on the same connection: first `{"status":200}`, then `{"chunk":"<base64>"}` for every piece as it arrives. With any other status, that one result is the whole answer. The consumer keeps the connection open until then: closing it cancels the request.
+- A node without a `near-relay` model refuses `network.relay`, and answers `describe` with an empty `scheme`.
+
+Two existing messages have a new field. Both are left out for all other models:
+
+- `session.request` carries `"relay": "near-ohttp"`. A NEAR relay model is refused without it, and any other model is refused with it.
+- A ping answer carries `relayStatus` for a NEAR relay model: its real health. See [Model health](/providers/full/model-health#reading-the-report).
+
 ## Upgrading SecretVM artifacts
 
 When the SecretVM portal moves its Production artifacts version (e.g. `v0.0.31 → v0.0.35`), the rootfs changes and all RTMR3 / SEV measurements must be recomputed. The CI/CD pipeline is fully variabilized so updating requires only editing `.github/tee/secretvm.env` — plus the two Go registry defaults noted below.

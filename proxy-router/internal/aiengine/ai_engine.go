@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"time"
 
 	gcs "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/chatstorage/genericchatstorage"
@@ -23,14 +22,6 @@ type AiEngine struct {
 	storage            gcs.ChatStorageInterface
 	llmTimeout         time.Duration
 	log                lib.ILogger
-	backendClients     BackendHTTPClientProvider
-}
-
-// BackendHTTPClientProvider decides which HTTP client a local model's adapter
-// reaches its backend with. It returns nil, nil for a backend that has no
-// client of its own, and an error for a backend that must not be called.
-type BackendHTTPClientProvider interface {
-	BackendHTTPClient(modelID string, apiURL string) (*http.Client, error)
 }
 
 type AgentCallToolParams struct {
@@ -60,13 +51,6 @@ func NewAiEngine(service ProxyService, storage gcs.ChatStorageInterface, modelsC
 	}
 }
 
-// SetBackendHTTPClientProvider sets who supplies the HTTP client of a local
-// model's adapter. Call it before the engine serves requests. Without a
-// provider every adapter keeps its default client.
-func (a *AiEngine) SetBackendHTTPClientProvider(p BackendHTTPClientProvider) {
-	a.backendClients = p
-}
-
 func (a *AiEngine) GetAdapter(ctx context.Context, chatID, modelID, sessionID common.Hash, storeChatContext, forwardChatContext bool) (AIEngineStream, error) {
 	var engine AIEngineStream
 	if sessionID == (common.Hash{}) {
@@ -76,13 +60,8 @@ func (a *AiEngine) GetAdapter(ctx context.Context, chatID, modelID, sessionID co
 			return nil, fmt.Errorf("model not found: %s", modelID.Hex())
 		}
 
-		httpClient, err := a.backendHTTPClient(modelID.Hex(), modelConfig)
-		if err != nil {
-			return nil, err
-		}
-
 		var ok bool
-		engine, ok = ApiAdapterFactory(modelConfig.ApiType, modelConfig.ModelName, modelConfig.ApiURL, modelConfig.ApiKey, modelConfig.Parameters, a.llmTimeout, a.log, httpClient)
+		engine, ok = ApiAdapterFactory(modelConfig.ApiType, modelConfig.ModelName, modelConfig.ApiURL, modelConfig.ApiKey, modelConfig.Parameters, a.llmTimeout, a.log, nil)
 		if !ok {
 			return nil, fmt.Errorf("api adapter not found: %s", modelConfig.ApiType)
 		}
@@ -111,25 +90,6 @@ func (a *AiEngine) GetAdapter(ctx context.Context, chatID, modelID, sessionID co
 	}
 
 	return engine, nil
-}
-
-// backendHTTPClient returns the client the model's adapter must be built with,
-// nil when the backend has none of its own. It fails closed: a backend whose
-// provider refuses it, or whose adapter would not send through the client it
-// was given, gets no adapter at all.
-func (a *AiEngine) backendHTTPClient(modelID string, modelConfig *config.ModelConfig) (*http.Client, error) {
-	if a.backendClients == nil {
-		return nil, nil
-	}
-
-	httpClient, err := a.backendClients.BackendHTTPClient(modelID, modelConfig.ApiURL)
-	if err != nil {
-		return nil, fmt.Errorf("backend of model %s cannot be used: %w", modelID, err)
-	}
-	if httpClient != nil && !adapterUsesHTTPClient(modelConfig.ApiType) {
-		return nil, fmt.Errorf("backend of model %s cannot be used with api type %q", modelID, modelConfig.ApiType)
-	}
-	return httpClient, nil
 }
 
 func (a *AiEngine) GetLocalModels() ([]LocalModel, error) {

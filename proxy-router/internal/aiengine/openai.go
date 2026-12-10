@@ -21,6 +21,12 @@ import (
 
 const API_TYPE_OPENAI = "openai"
 
+// API_TYPE_NEAR_RELAY is NEAR AI Cloud behind a relaying provider: consumers
+// verify NEAR and encrypt to it themselves, and the node forwards what it cannot
+// read. This adapter carries only the node's own requests to such a model, the
+// health probe and the operator's local chat.
+const API_TYPE_NEAR_RELAY = "near-relay"
+
 type OpenAI struct {
 	baseURL    string
 	apiKey     string
@@ -513,11 +519,12 @@ func (a *OpenAI) ApiType() string {
 	return API_TYPE_OPENAI
 }
 
-// isStreamFinished is true only for the terminator itself. A chunk whose
-// content merely contains the text "[DONE]" is a chunk like any other: taking
-// it for the end would cut the answer short and report it as complete.
+// isStreamFinished is true only for the terminator itself, which some backends
+// send in quotes. A chunk whose content merely contains the text "[DONE]" is a
+// chunk like any other: taking it for the end would cut the answer short and
+// report it as complete.
 func isStreamFinished(data string) bool {
-	return strings.TrimSpace(data) == StreamDone
+	return strings.Trim(data, " \"\r") == StreamDone
 }
 
 func isContentTypeStream(header http.Header) bool {

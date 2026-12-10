@@ -31,7 +31,7 @@ func TestBlockingModelHealthStatus(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, blockingModelHealthStatus(tt.reports, modelID))
+			require.Equal(t, tt.want, blockingModelHealthStatus(tt.reports, modelID, false))
 		})
 	}
 }
@@ -55,11 +55,12 @@ func TestClassifyModelHealth(t *testing.T) {
 		{"unhealthy is blocked", []system.ModelHealthReport{{ModelID: modelID.Hex(), Status: system.ModelHealthStatusUnhealthy}}, modelHealthBlocked, system.ModelHealthStatusUnhealthy},
 		{"tee_unverified is blocked", []system.ModelHealthReport{{ModelID: modelID.Hex(), Status: system.ModelHealthStatusTeeUnverified}}, modelHealthBlocked, system.ModelHealthStatusTeeUnverified},
 		{"no_model_configured is blocked", []system.ModelHealthReport{{ModelID: modelID.Hex(), Status: system.ModelHealthStatusNoModel}}, modelHealthBlocked, system.ModelHealthStatusNoModel},
+		{"NEAR relay is blocked without a NEAR client", []system.ModelHealthReport{{ModelID: modelID.Hex(), Status: system.ModelHealthStatusTeeUnverified, RelayStatus: system.ModelHealthStatusHealthy}}, modelHealthBlocked, system.ModelHealthStatusTeeUnverified},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			class, status := classifyModelHealth(tt.reports, modelID)
+			class, status := classifyModelHealth(tt.reports, modelID, false)
 			require.Equal(t, tt.wantClass, class)
 			require.Equal(t, tt.wantStatus, status)
 		})

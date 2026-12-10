@@ -121,6 +121,8 @@ Tagging the model `tee` engages two independent verifications on every session a
 
 A v6+ consumer benefits from Phase 2 automatically by trusting your attested v7+ P-Node — no client-side upgrade needed. Models without the `tee` tag are treated as standard providers; neither hop runs.
 
+A [NEAR AI Cloud relay](/providers/full/near-backend) needs the `tee` tag too, but neither phase runs for it: the consumer verifies NEAR itself.
+
 If you **bid on someone else's model**, you inherit that model's tags. To offer TEE attestation to consumers, bid on an existing `tee`-tagged model or register your own with `"tee"`.
 
 See [TEE overview](/concepts/tee-overview) and [TEE reference](/providers/full/tee-reference).

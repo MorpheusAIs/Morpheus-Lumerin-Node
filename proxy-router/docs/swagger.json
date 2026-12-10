@@ -3581,6 +3581,52 @@
                 }
             }
         },
+        "/proxy/sessions/{id}/tee": {
+            "get": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Returns how the session was opened and, for a session served through a NEAR relay, the model that served the last reply and the state of its receipt check",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat"
+                ],
+                "summary": "Get TEE status of a session",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proxyapi.SessionTeeRes"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/structs.ErrRes"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/structs.ErrRes"
+                        }
+                    }
+                }
+            }
+        },
         "/v1/agents": {
             "get": {
                 "security": [
@@ -4604,13 +4650,6 @@
                 "attestationUrl": {
                     "type": "string"
                 },
-                "details": {
-                    "description": "Details carries scheme-specific facts about what was checked. It is\nserved on the authenticated status endpoint only and must never hold a\nsecret.",
-                    "type": "object",
-                    "additionalProperties": {
-                        "type": "string"
-                    }
-                },
                 "dockerComposeHash": {
                     "type": "string"
                 },
@@ -4618,10 +4657,6 @@
                     "type": "string"
                 },
                 "modelId": {
-                    "type": "string"
-                },
-                "scheme": {
-                    "description": "Scheme names the verification path that produced the snapshot\n(SchemeSecretVM or a vendor scheme), so a reader can tell what \"passed\"\nstands for.",
                     "type": "string"
                 },
                 "status": {
@@ -5610,6 +5645,48 @@
             "properties": {
                 "result": {
                     "type": "boolean"
+                }
+            }
+        },
+        "proxyapi.SessionTeeReply": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "description": "ID is the completion id, absent while the receipt is pending",
+                    "type": "string"
+                },
+                "receipt": {
+                    "description": "Receipt is the check of the model's signature over the reply. After failed the session takes no more prompts",
+                    "type": "string",
+                    "enum": [
+                        "pending",
+                        "verified",
+                        "unverified",
+                        "failed"
+                    ]
+                }
+            }
+        },
+        "proxyapi.SessionTeeRes": {
+            "type": "object",
+            "properties": {
+                "lastReply": {
+                    "description": "LastReply is absent until the first reply. Only on a session served through a NEAR relay",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/proxyapi.SessionTeeReply"
+                        }
+                    ]
+                },
+                "servedModel": {
+                    "description": "ServedModel is the NEAR model id of the last reply. Only on a session served through a NEAR relay",
+                    "type": "string",
+                    "example": "z-ai/glm-5.3-flash"
+                },
+                "teeMode": {
+                    "description": "TeeMode is how the session was opened: near-ohttp, secretvm, or empty when unknown or not a TEE session",
+                    "type": "string",
+                    "example": "near-ohttp"
                 }
             }
         },
@@ -6939,11 +7016,11 @@
                 "promptCorrect": {
                     "type": "boolean"
                 },
-                "status": {
+                "relayStatus": {
+                    "description": "RelayStatus marks a NEAR relay model and is set only in the pong. It holds\nthe model's real status there, while Status is tee_unverified, so that a\nconsumer without a NEAR client skips the model.",
                     "type": "string"
                 },
-                "teeScheme": {
-                    "description": "TeeScheme names the scheme this model's backend TEE attestation was\nchecked with (e.g. \"secretvm\", \"near\"), whether the check passed or\nnot. It is a label, never a URL or hostname. Absent when the model has\nno backend attestation result.",
+                "status": {
                     "type": "string"
                 },
                 "video": {

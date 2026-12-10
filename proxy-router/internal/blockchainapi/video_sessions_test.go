@@ -62,5 +62,5 @@ func TestVideoGuideIn(t *testing.T) {
 func TestVideoSkippedStatusDoesNotBlockOpen(t *testing.T) {
 	modelID := common.HexToHash("0x0a")
 	pong := []system.ModelHealthReport{{ModelID: modelID.Hex(), Status: system.ModelHealthStatusSkipped, Video: testVideoGuide(0)}}
-	require.Empty(t, blockingModelHealthStatus(pong, modelID))
+	require.Empty(t, blockingModelHealthStatus(pong, modelID, false))
 }

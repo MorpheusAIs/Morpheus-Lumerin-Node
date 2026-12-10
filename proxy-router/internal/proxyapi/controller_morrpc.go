@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/config"
@@ -30,6 +31,8 @@ type MORRPCController struct {
 	streamManager  *StreamingSessionManager
 	sessionSema    *SessionSemaphore // Limits to 1 concurrent request per session
 	modelHealth    system.ModelHealthReporter
+	relayClient    *http.Client // every request of the NEAR relay
+	nearKeys       nearKeyConfigCache
 }
 
 type SendResponse func(*msg.RpcResponse) error
@@ -54,6 +57,7 @@ func NewMORRPCController(service *ProxyReceiver, validator *validator.Validate, 
 		streamManager:  NewStreamingSessionManager(),
 		sessionSema:    NewSessionSemaphore(),
 		modelHealth:    modelHealth,
+		relayClient:    newRelayClient(),
 	}
 
 	return c
@@ -165,12 +169,18 @@ func (s *MORRPCController) Handle(ctx context.Context, msg m.RPCMessage, sourceL
 		return s.networkPing(ctx, msg, sendResponse, sourceLog)
 	case "network.capabilities":
 		return s.networkCapabilities(ctx, msg, sendResponse, sourceLog)
+	case "network.relay.describe":
+		return s.networkRelayDescribe(ctx, msg, sendResponse, sourceLog)
+	case "network.relay":
+		return s.networkRelay(ctx, msg, sendResponse, sourceLog)
 	case "session.request":
 		return s.sessionRequest(ctx, msg, sendResponse, sourceLog)
 	case "session.prompt":
 		return s.sessionPrompt(ctx, msg, sendResponse, sourceLog)
 	case "session.report":
 		return s.sessionReport(ctx, msg, sendResponse, sourceLog)
+	case "session.relay":
+		return s.sessionRelay(ctx, msg, sendResponse, sourceLog)
 	case "agent.call_tool":
 		return s.callAgentTool(ctx, msg, sendResponse, sourceLog)
 	case "agent.get_tools":
@@ -215,6 +225,7 @@ func (s *MORRPCController) networkPing(_ context.Context, msg m.RPCMessage, send
 	}
 	if s.service != nil {
 		models = s.service.withVideoGuides(models, sourceLog)
+		models = s.service.withRelayMarks(models)
 	}
 
 	res, err := s.morRpc.PongResponce(msg.ID, s.prKey, req.Nonce, config.BuildVersion, models)
@@ -744,8 +755,21 @@ func (s *MORRPCController) processStreamedAudioFile(ctx context.Context, session
 	return nil
 }
 
-// Validate session exists and is not expired
+// isSessionValid is the check of every method that carries content this node
+// reads. A NEAR model must not get any: its content is for NEAR alone.
 func (s *MORRPCController) isSessionValid(ctx context.Context, sessionID common.Hash, reqTimestamp uint64) (*sessionrepo.SessionModel, error) {
+	session, err := s.activeSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if s.service.isNearModel(session.ModelID()) {
+		return nil, ErrNearRelayOnly
+	}
+	return session, nil
+}
+
+// activeSession validates that the session exists and is not expired
+func (s *MORRPCController) activeSession(ctx context.Context, sessionID common.Hash) (*sessionrepo.SessionModel, error) {
 	session, err := s.sessionRepo.GetSession(ctx, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("session cannot be loaded %s", err)

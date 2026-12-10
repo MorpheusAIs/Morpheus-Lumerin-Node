@@ -43,8 +43,9 @@ type e2eNoDial struct{}
 
 func (e2eNoDial) TryConnect(context.Context, string) error { return nil }
 
-// e2eServe answers one RPC per connection the way tcphandlers does.
-func e2eServe(t *testing.T, c *MORRPCController) string {
+// e2eServe answers one RPC per connection the way tcphandlers does. Every
+// received method is reported to onMethod first.
+func e2eServe(t *testing.T, c *MORRPCController, onMethod ...func(method string)) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -61,6 +62,9 @@ func e2eServe(t *testing.T, c *MORRPCController) string {
 				var msg m.RPCMessage
 				if err := json.NewDecoder(conn).Decode(&msg); err != nil {
 					return
+				}
+				for _, report := range onMethod {
+					report(msg.Method)
 				}
 				err := c.Handle(context.Background(), msg, lib.NewTestLogger(), func(r *m.RpcResponse) error {
 					raw, err := json.Marshal(r)

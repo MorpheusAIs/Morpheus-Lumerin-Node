@@ -20,6 +20,15 @@ vi.mock('../../../sessionConfirmation', () => ({
   showSessionConfirmation: mocks.confirm,
   consumeSessionConfirmationDismissal: mocks.dismissal
 }))
+// The open itself goes out through axios. It is recorded with the other requests.
+vi.mock('axios', () => ({
+  default: {
+    post: async (url: string, body: string) => {
+      const answer = await mocks.fetch(url, { method: 'POST', body })
+      return { status: answer.status, data: JSON.stringify(await answer.json()) }
+    }
+  }
+}))
 vi.mock('node:fs', () => ({ default: { readFileSync: mocks.readFileSync } }))
 vi.mock('../electron-restart', () => ({ default: vi.fn() }))
 vi.mock('../database', () => ({ default: { getDb: vi.fn() } }))

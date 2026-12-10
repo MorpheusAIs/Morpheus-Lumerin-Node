@@ -67,7 +67,7 @@ import {
 import withChatState from '../../store/hocs/withChatState';
 import { abbreviateAddress } from '../../utils';
 import { ThinkingMessageBody } from './ThinkingMessageBody';
-import { AssistantReplyBody } from './AssistantReplyBody';
+import { AssistantReplyBody, BlockedSessionNotice } from './AssistantReplyBody';
 import {
   ActivityStatus,
   derivePhase,
@@ -93,8 +93,10 @@ import {
   getColor,
   isClosed,
   generateHashId,
+  isNearSession,
   isSecureModel,
   SECURE_BADGE_TOOLTIP,
+  secureBadgeLabel,
   getModelModality,
   isCoworkCandidate,
   scheduleSessionExpiry,
@@ -104,6 +106,7 @@ import ImageViewer from 'react-simple-image-viewer';
 import { ChatData, HistoryMessage } from './interfaces';
 import { formatValue } from '../../utils/coinValue';
 import { ApiGateway } from 'src/main/src/client/apiGateway';
+import type { SessionTee } from 'src/main/src/client/subscriptions/api.types';
 import { queryKeys } from '../../store/queries';
 import { normalizeModelList } from '../../store/utils/modelMetadata';
 import {
@@ -207,6 +210,9 @@ const formatBidScore = (score: number): string =>
   Number.isFinite(score) ? `score ${score.toFixed(2)}` : 'unrated';
 
 const CHAT_BOTTOM_THRESHOLD_PX = 96;
+// The node gives up on the signature of a reply after 20 seconds.
+const RECEIPT_WAIT_MS = 25_000;
+const RECEIPT_POLL_MS = 1_000;
 const MAX_AUDIO_BYTES = 20 * 1024 * 1024;
 // Video models take jobs, not prompts: they live on the Video screen.
 const selectAvailableMarketplaceModels = (models: unknown) =>
@@ -430,6 +436,7 @@ type ChatProps = {
     isDirectPay: boolean;
     bidId?: string;
     provider?: string;
+    isTee?: boolean;
   }) => Promise<any>;
   closeSession: (sessionId: string) => Promise<any>;
 };
@@ -462,6 +469,11 @@ const Chat = (props: ChatProps) => {
   const [actionStatus, setActionStatus] = useState<string | null>(null);
   const sessionActionInFlightRef = useRef(false);
   const [messages, setMessages] = useState<any>([]);
+  // Ids of the replies whose signature could not be confirmed. Kept apart from
+  // the messages, which a reply that is still streaming writes over.
+  const [unverifiedReplies, setUnverifiedReplies] = useState<string[]>([]);
+  // The running signature check of each session.
+  const receiptChecksRef = useRef(new Map<string, Promise<void>>());
   const [chatScrollElement, setChatScrollElement] =
     useState<HTMLDivElement | null>(null);
   const [isOpen, setIsOpen] = useState(false);
@@ -536,6 +548,16 @@ const Chat = (props: ChatProps) => {
     queryKey: queryKeys.sessions(props.address),
     queryFn: () => props.getSessionsByUser(props.address),
     enabled: !!props.address,
+  });
+
+  const sessionTeeOptions = (sessionId: string) => ({
+    queryKey: queryKeys.sessionTee(sessionId),
+    queryFn: (): Promise<SessionTee> =>
+      props.client.getSessionTee({ sessionId }),
+  });
+  const { data: sessionTee } = useQuery({
+    ...sessionTeeOptions(activeSession?.Id),
+    enabled: !!activeSession?.Id,
   });
 
   // One cached active-bids request for the model the user actually selected.
@@ -1082,6 +1104,7 @@ const Chat = (props: ChatProps) => {
         isDirectPay,
         bidId: pinnedBid || undefined,
         provider: pinnedBid ? quotedBid?.Bid.Provider : undefined,
+        isTee: isSecure,
       });
       resolvedResult = resolveSessionOpenResult(rawResult);
       if (!resolvedResult) {
@@ -1336,6 +1359,31 @@ const Chat = (props: ChatProps) => {
       return minted;
     });
 
+  // The node checks the signature of a NEAR AI reply after delivering it.
+  const checkReceipt = async (sessionId: string, replyId: string) => {
+    const options = sessionTeeOptions(sessionId);
+    const deadline = Date.now() + RECEIPT_WAIT_MS;
+    while (mountedRef.current) {
+      const tee = await queryClient
+        .fetchQuery({ ...options, staleTime: 0 })
+        .catch(() => undefined);
+      if (!isNearSession(tee ?? queryClient.getQueryData(options.queryKey))) {
+        return;
+      }
+      const reply = tee?.lastReply;
+      const settled = reply && reply.receipt !== 'pending';
+      // The id differs if Workspace has used the session in the meantime.
+      if (settled && reply.id === replyId && reply.receipt === 'verified') {
+        return;
+      }
+      if (settled || Date.now() >= deadline) {
+        setUnverifiedReplies((ids) => [...ids, replyId]);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, RECEIPT_POLL_MS));
+    }
+  };
+
   const call = async (message, callAttachments: Attachment[] = []) => {
     const chatGeneration = chatGenerationRef.current;
     let memoState = [
@@ -1365,6 +1413,9 @@ const Chat = (props: ChatProps) => {
     // Plain string content when there are no images, so the text-only path
     // keeps exactly the shape it had before attachments existed.
     const incommingMessage = buildUserMessage(message, callAttachments);
+    // The node holds this prompt until the last reply is checked anyway, and its
+    // reply would replace that result before it is read.
+    await receiptChecksRef.current.get(activeSession?.Id);
     const proxyResponse = await props.client
       .chatCompletion({
         target: isLocal
@@ -1448,6 +1499,8 @@ const Chat = (props: ChatProps) => {
     // reasoning model's silence is session time and is charged like any other.
     const startedAt = Date.now();
     const pricePerSecond = isLocal ? undefined : selectedBid?.PricePerSecond;
+    let sessionId: string | undefined = isLocal ? undefined : activeSession.Id;
+    let replyId: string | undefined;
     try {
       let chunksBuffer = '';
       while (true) {
@@ -1500,7 +1553,8 @@ const Chat = (props: ChatProps) => {
           }
 
           if (typeof part === 'string') {
-            handleSystemMessage(part);
+            // After a failover the reply comes from the new session.
+            sessionId = handleSystemMessage(part) ?? sessionId;
             return;
           }
 
@@ -1572,6 +1626,7 @@ const Chat = (props: ChatProps) => {
               },
             ];
           }
+          replyId = part.id;
           memoState = result;
           messageBatch.schedule(result);
         });
@@ -1591,6 +1646,9 @@ const Chat = (props: ChatProps) => {
       messageBatch.flush();
     }
 
+    if (sessionId && replyId) {
+      receiptChecksRef.current.set(sessionId, checkReceipt(sessionId, replyId));
+    }
     return memoState;
   };
 
@@ -1831,7 +1889,7 @@ const Chat = (props: ChatProps) => {
         renderMessage(`Failed to load session data: ${err.message}`),
       );
       renderMessage('Opening session with available provider...');
-      return;
+      return sessionId;
     }
     if (message.includes(failoverTurnOnMessage)) {
       renderMessage('Target provider unavailable. Applying failover policy...');
@@ -2550,6 +2608,7 @@ const Chat = (props: ChatProps) => {
                 message={x}
                 onOpenImage={setImagePreview}
                 busy={isSpinning}
+                unverified={unverifiedReplies.includes(x.id)}
                 onEdit={
                   x.role === 'user' && !isDisabled
                     ? () => editMessage(x)
@@ -2566,6 +2625,12 @@ const Chat = (props: ChatProps) => {
               <ActivityStatus
                 phase={derivePhase(lastAssistantText(messages))}
                 elapsedMs={activityElapsedMs}
+              />
+            )}
+            {sessionTee?.lastReply?.receipt === 'failed' && (
+              <BlockedSessionNotice
+                onNewSession={() => closeSession(activeSession.Id)}
+                busy={isSpinning}
               />
             )}
           </ChatHistoryContainer>
@@ -2707,7 +2772,7 @@ const Chat = (props: ChatProps) => {
               {modelName.toUpperCase()[0]}
             </Avatar>
             <div style={{ marginLeft: '10px' }}>{modelName}</div>
-            {isSecure && (
+            {(isSecure || isNearSession(sessionTee)) && (
               <span
                 title={SECURE_BADGE_TOOLTIP}
                 style={{
@@ -2725,7 +2790,8 @@ const Chat = (props: ChatProps) => {
                   cursor: 'default',
                 }}
               >
-                <IconShieldLock size={13} stroke={2.2} /> Secure
+                <IconShieldLock size={13} stroke={2.2} />{' '}
+                {secureBadgeLabel(sessionTee)}
               </span>
             )}
           </ChatAvatar>
@@ -2963,6 +3029,7 @@ const renderMessage = (
   onOpenImage,
   onRegenerate?: () => void,
   busy?: boolean,
+  unverified?: boolean,
 ) => {
   if (message.isAudioContent) {
     return (
@@ -3056,6 +3123,7 @@ const renderMessage = (
           text={message.text}
           onRetry={onRegenerate}
           busy={busy}
+          unverified={unverified}
         />
       ) : (
         <ThinkingMessageBody text={message.text} />
@@ -3071,12 +3139,14 @@ const Message = memo(
     onEdit,
     onRegenerate,
     busy,
+    unverified,
   }: {
     message: any;
     onOpenImage: (url: string) => void;
     onEdit?: () => void;
     onRegenerate?: () => void;
     busy?: boolean;
+    unverified?: boolean;
   }) => {
     // Media turns have no text to copy and nothing meaningful to resend, so the
     // row would be three disabled buttons; it is omitted for them entirely.
@@ -3096,7 +3166,7 @@ const Message = memo(
             than the column instead of wrapping. */}
         <div style={{ minWidth: 0, flex: 1 }}>
           <AvatarHeader>{message.user}</AvatarHeader>
-          {renderMessage(message, onOpenImage, onRegenerate, busy)}
+          {renderMessage(message, onOpenImage, onRegenerate, busy, unverified)}
           {!isMedia && (
             <MessageActions
               text={message.text}

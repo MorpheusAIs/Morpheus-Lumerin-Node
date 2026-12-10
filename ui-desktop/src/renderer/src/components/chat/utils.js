@@ -40,10 +40,22 @@ export const isSecureModel = (model) =>
 // Plain-language copy explaining the TEE feature to non-technical users.
 // Accuracy-checked against docs/concepts/tee-overview.mdx — do not over-claim.
 export const SECURE_BADGE_TOOLTIP =
-  'Secure: this model runs inside a Trusted Execution Environment (TEE) — hardware-isolated, encrypted memory. Your prompts are processed privately and the provider is cryptographically prevented from logging or storing them.';
+  'Secure: this model runs inside a Trusted Execution Environment (TEE) — hardware-isolated, encrypted memory. Your node verifies it before sending your prompts, and the provider cannot read them.';
 
 export const SECURE_MODE_INFO =
-  "Secure models run inside a Trusted Execution Environment (TEE). When you chat with one, your node automatically verifies the provider's software at session open and on every prompt — confirming chat storage is off and prompts can't be logged. It verifies the software, not the quality of the answer. Models without this label have no such guarantee.";
+  "Secure models run inside a Trusted Execution Environment (TEE). There are two kinds, and the chat header shows which one your session uses. SecretVM: your node verifies the provider's software at session open and on every prompt, confirming chat storage is off and prompts can't be logged. NEAR AI: the provider only passes on encrypted data. Your node verifies NEAR AI's TEE, encrypts every prompt for it and checks the signature of every answer. An answer whose signature could not be confirmed is marked unverified. None of this verifies the quality of the answer. Models without this label have no such guarantee.";
+
+// The mode can be missing, for example if the session was opened on another
+// device. Only NEAR AI signs replies, so a reply on record tells it as well.
+export const isNearSession = (tee) =>
+  tee?.teeMode === 'near-ohttp' || Boolean(tee?.lastReply);
+
+export const secureBadgeLabel = (tee) => {
+  if (isNearSession(tee)) {
+    return ['Secure', 'NEAR AI', tee.servedModel].filter(Boolean).join(' · ');
+  }
+  return tee?.teeMode === 'secretvm' ? 'Secure · SecretVM' : 'Secure';
+};
 
 // Maps on-chain model tags to an interaction modality. Mirrors the backend
 // DetectModelType() synonym lists in proxy-router/internal/blockchainapi/model_tags.go.

@@ -54,6 +54,15 @@ export type ChatMessage = {
   isVideoRawContent: boolean
 }
 
+export type SessionTee = {
+  teeMode: 'near-ohttp' | 'secretvm' | ''
+  servedModel?: string
+  lastReply?: {
+    id?: string
+    receipt: 'pending' | 'verified' | 'unverified' | 'failed'
+  }
+}
+
 export type ResultResponse = {
   result: boolean
 }

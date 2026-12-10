@@ -218,13 +218,6 @@ func (s *ProxyReceiver) sessionVideoSeconds(sessionID common.Hash) (int64, error
 
 func (s *ProxyReceiver) videoEngine(modelID string, log lib.ILogger) (*config.ModelConfig, aiengine.VideoJobEngine, error) {
 	cfg := s.modelConfigLoader.ModelConfigFromID(modelID)
-	// A video job is not a chat completion, and the video adapter would reach
-	// the backend with a client of its own. The refusal is decided on the
-	// apiUrl the engine is built from: a config reload between two reads
-	// could let a job through to another backend than the one checked.
-	if checker, ok := s.backendVerifier.(chatOnlyEndpointChecker); ok && checker.ChatOnlyEndpoint(cfg.ApiURL) {
-		return nil, nil, ErrChatOnlyBackend
-	}
 	engine, err := aiengine.NewVideoJobEngine(cfg, log, nil)
 	if err != nil {
 		return nil, nil, err

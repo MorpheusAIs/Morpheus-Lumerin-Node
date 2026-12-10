@@ -16,6 +16,7 @@ import (
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/interfaces"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/lib"
 	m "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/proxyapi/morrpcmessage"
+	sessionrepo "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/repositories/session"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/storages"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -156,8 +157,8 @@ func TestStreamChunkRoundTrip(t *testing.T) {
 }
 
 // A legacy plaintext request must serialize byte-for-byte as before: the new
-// enc field is omitempty, so an unchanged consumer and an unchanged provider
-// keep agreeing on the signed payload.
+// enc and relay fields are omitempty, so an unchanged consumer and an unchanged
+// provider keep agreeing on the signed payload.
 func TestLegacyPlaintextWireUnchanged(t *testing.T) {
 	rpc := m.NewMorRpc()
 	consumer, provider := newKeyPair(t), newKeyPair(t)
@@ -165,10 +166,11 @@ func TestLegacyPlaintextWireUnchanged(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(msg.Params), `"enc"`)
 
-	open, err := rpc.InitiateSessionRequest(consumer.addr, provider.addr, big.NewInt(1), common.HexToHash("0x04"), consumer.priv, "r", false)
+	open, err := rpc.InitiateSessionRequest(consumer.addr, provider.addr, big.NewInt(1), common.HexToHash("0x04"), consumer.priv, "r", false, "")
 	require.NoError(t, err)
 	require.NotContains(t, string(open.Params), `"enc"`)
-	openEnc, err := rpc.InitiateSessionRequest(consumer.addr, provider.addr, big.NewInt(1), common.HexToHash("0x04"), consumer.priv, "r", true)
+	require.NotContains(t, string(open.Params), `"relay"`)
+	openEnc, err := rpc.InitiateSessionRequest(consumer.addr, provider.addr, big.NewInt(1), common.HexToHash("0x04"), consumer.priv, "r", true, "")
 	require.NoError(t, err)
 	require.Contains(t, string(openEnc.Params), `"enc":"ecies"`)
 }
@@ -238,7 +240,8 @@ func serveOnce(t *testing.T, handle func(ctx context.Context, msg m.RPCMessage, 
 func newTestSender(t *testing.T, consumer keyPair) (*ProxyServiceSender, *storages.SessionStorage) {
 	t.Helper()
 	ss := storages.NewSessionStorage(storages.NewTestStorage())
-	s := NewProxySender(big.NewInt(1), fixedKey{consumer.priv}, nil, ss, nil, time.Second, 0, 0, lib.NewTestLogger())
+	repo := sessionrepo.NewSessionRepositoryCached(ss, nil, nil, lib.NewTestLogger())
+	s := NewProxySender(big.NewInt(1), fixedKey{consumer.priv}, nil, ss, repo, time.Second, 0, 0, lib.NewTestLogger())
 	return s, ss
 }
 
