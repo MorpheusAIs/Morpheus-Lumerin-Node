@@ -714,7 +714,7 @@ func (c *BlockchainController) approve(ctx *gin.Context) {
 // OpenSession godoc
 //
 //	@Summary		Open Session with Provider in blockchain
-//	@Description	Sends transaction in blockchain to open a session. With fromPool the stake is drawn from the delegate-staking pool of the proxy-router wallet: 400 together with directPayment, 409 when the pool cannot cover the stake, 501 on a diamond without the Stage 1 cut.
+//	@Description	Sends transaction in blockchain to open a session. Without fromPool the router funds a stake-only open from the delegate-staking pool of the proxy-router wallet when the pool's available stake covers the whole stake and the approval names that wallet, otherwise from the wallet's own MOR, and names the source in fundingSource: 409 when neither covers the stake. With fromPool true the stake comes only from the pool: 400 together with directPayment, 409 when the pool cannot cover the stake, 501 on a diamond without the Stage 1 cut.
 //	@Tags			sessions
 //	@Produce		json
 //	@Accept			json
@@ -742,21 +742,21 @@ func (c *BlockchainController) openSession(ctx *gin.Context) {
 	}
 	usernameStr := username.(string)
 
-	sessionId, err := c.service.OpenSession(ctx, reqPayload.Approval, reqPayload.ApprovalSig, reqPayload.Stake.Unpack(), reqPayload.DirectPayment, reqPayload.FromPool, usernameStr, false)
+	sessionId, source, err := c.service.OpenSession(ctx, reqPayload.Approval, reqPayload.ApprovalSig, reqPayload.Stake.Unpack(), reqPayload.DirectPayment, reqPayload.FromPool, usernameStr, false)
 	if err != nil {
 		c.log.Error(err)
 		ctx.JSON(stage1ErrorStatus(err), structs.ErrRes{Error: err.Error()})
 		return
 	}
 
-	ctx.JSON(http.StatusOK, structs.OpenSessionRes{SessionID: sessionId})
+	ctx.JSON(http.StatusOK, structs.OpenSessionRes{SessionID: sessionId, FundingSource: source})
 	return
 }
 
 // OpenSessionByBidId godoc
 //
 //	@Summary		Open Session by bidId in blockchain
-//	@Description	Full flow to open a session by bidId. 409 carries existingSessionID when rejectExisting finds a live session. With fromPool the stake is drawn from the delegate-staking pool of the proxy-router wallet: 400 together with directPayment, 409 with an error when the pool cannot cover the stake, 501 on a diamond without the Stage 1 cut.
+//	@Description	Full flow to open a session by bidId. 409 carries existingSessionID when rejectExisting finds a live session. Without fromPool the router funds a stake-only open from the delegate-staking pool of the proxy-router wallet when the pool's available stake covers the whole stake, otherwise from the wallet's own MOR, and names the source in fundingSource: 409 with an error when neither covers the stake. With fromPool true the stake comes only from the pool: 400 together with directPayment, 409 with an error when the pool cannot cover the stake, 501 on a diamond without the Stage 1 cut.
 //	@Tags			sessions
 //	@Produce		json
 //	@Accept			json
@@ -804,10 +804,11 @@ func (s *BlockchainController) openSessionByBid(ctx *gin.Context) {
 	}
 
 	var sessionId common.Hash
+	var source structs.FundingSource
 	if reqPayload.RejectExisting {
-		sessionId, err = s.service.OpenSessionByBidIdRejectExisting(ctx, params.ID.Hash, reqPayload.SessionDuration.Unpack(), reqPayload.DirectPayment, reqPayload.FromPool, usernameStr)
+		sessionId, source, err = s.service.OpenSessionByBidIdRejectExisting(ctx, params.ID.Hash, reqPayload.SessionDuration.Unpack(), reqPayload.DirectPayment, reqPayload.FromPool, usernameStr)
 	} else {
-		sessionId, err = s.service.openSessionByBid(ctx, params.ID.Hash, reqPayload.SessionDuration.Unpack(), reqPayload.DirectPayment, reqPayload.FromPool, usernameStr, nil)
+		sessionId, source, err = s.service.openSessionByBid(ctx, params.ID.Hash, reqPayload.SessionDuration.Unpack(), reqPayload.DirectPayment, reqPayload.FromPool, usernameStr, nil)
 	}
 	if err != nil {
 		s.log.Error(err)
@@ -820,21 +821,21 @@ func (s *BlockchainController) openSessionByBid(ctx *gin.Context) {
 		return
 	}
 
-	ctx.JSON(http.StatusOK, structs.OpenSessionRes{SessionID: sessionId, Progress: progress})
+	ctx.JSON(http.StatusOK, structs.OpenSessionRes{SessionID: sessionId, FundingSource: source, Progress: progress})
 	return
 }
 
 // EstimateOpenSession godoc
 //
 //	@Summary		Estimate what opening a session costs
-//	@Description	Returns the MOR amount an open would move and every input it was derived from, for the top-scored bid or for one named bid
+//	@Description	Returns the MOR amount an open would move, every input it was derived from, and the source that would fund it (funding_source), for the top-scored bid or for one named bid
 //	@Tags			sessions
 //	@Produce		json
 //	@Param			id				path		string	true	"Model ID"
 //	@Param			sessionDuration	query		int		true	"Session length in seconds"
 //	@Param			directPayment	query		bool	false	"Pay the provider from the escrowed amount instead of staking"
 //	@Param			bidId			query		string	false	"Quote this bid instead of the top-scored one"
-//	@Param			fromPool		query		bool	false	"Quote an open from the delegate-staking pool of the proxy-router wallet"
+//	@Param			fromPool		query		bool	false	"Quote an open only from the delegate-staking pool of the proxy-router wallet; omitted or false quotes the source the router would choose"
 //	@Success		200				{object}	structs.OpenSessionStakeEstimate
 //	@Failure		400				{object}	structs.ErrRes
 //	@Failure		500				{object}	structs.ErrRes
@@ -900,7 +901,7 @@ func (c *BlockchainController) getSessionDurationBounds(ctx *gin.Context) {
 // OpenSessionByModelId godoc
 //
 //	@Summary		Open Session by ModelID in blockchain
-//	@Description	Full flow to open a session by modelId. 409 carries existingSessionID when rejectExisting finds a live session. With fromPool the stake is drawn from the delegate-staking pool of the proxy-router wallet: 400 together with directPayment, 409 with an error when the pool cannot cover the stake of any provider tried, 501 on a diamond without the Stage 1 cut.
+//	@Description	Full flow to open a session by modelId. 409 carries existingSessionID when rejectExisting finds a live session. Without fromPool the router funds a stake-only open from the delegate-staking pool of the proxy-router wallet when the pool's available stake covers the whole stake, otherwise from the wallet's own MOR, and names the source in fundingSource: 409 with an error when neither covers the stake of any provider tried. With fromPool true the stake comes only from the pool: 400 together with directPayment, 409 with an error when the pool cannot cover the stake of any provider tried, 501 on a diamond without the Stage 1 cut.
 //	@Tags			sessions
 //	@Produce		json
 //	@Accept			json
@@ -939,10 +940,11 @@ func (s *BlockchainController) openSessionByModelId(ctx *gin.Context) {
 
 	isFailoverEnabled := reqPayload.Failover
 	var sessionId common.Hash
+	var source structs.FundingSource
 	if reqPayload.RejectExisting {
-		sessionId, err = s.service.OpenSessionByModelIdRejectExisting(ctx, params.ID.Hash, reqPayload.SessionDuration.Unpack(), reqPayload.DirectPayment, reqPayload.FromPool, isFailoverEnabled, reqPayload.OmitProvider.Address, usernameStr)
+		sessionId, source, err = s.service.OpenSessionByModelIdRejectExisting(ctx, params.ID.Hash, reqPayload.SessionDuration.Unpack(), reqPayload.DirectPayment, reqPayload.FromPool, isFailoverEnabled, reqPayload.OmitProvider.Address, usernameStr)
 	} else {
-		sessionId, err = s.service.OpenSessionByModelId(ctx, params.ID.Hash, reqPayload.SessionDuration.Unpack(), reqPayload.DirectPayment, reqPayload.FromPool, isFailoverEnabled, reqPayload.OmitProvider.Address, usernameStr)
+		sessionId, source, err = s.service.openSessionByModelID(ctx, params.ID.Hash, reqPayload.SessionDuration.Unpack(), reqPayload.DirectPayment, reqPayload.FromPool, isFailoverEnabled, reqPayload.OmitProvider.Address, usernameStr, nil)
 	}
 	if err != nil {
 		s.log.Error(err)
@@ -950,7 +952,7 @@ func (s *BlockchainController) openSessionByModelId(ctx *gin.Context) {
 		return
 	}
 
-	ctx.JSON(http.StatusOK, structs.OpenSessionRes{SessionID: sessionId})
+	ctx.JSON(http.StatusOK, structs.OpenSessionRes{SessionID: sessionId, FundingSource: source})
 	return
 }
 
@@ -970,12 +972,17 @@ func writeOpenSessionError(ctx *gin.Context, err error) {
 // stage1ErrorStatus is the status of a failed call that can reach the Stage 1
 // facets: 400 for a request no chain state would accept, 409 for one the
 // chain does not accept now, and 501 on a diamond without the Stage 1 cut, so
-// a client can tell an older diamond from a failed chain call.
+// a client can tell an older diamond from a failed chain call. A call whose
+// tx may still be mined answers 500.
 func stage1ErrorStatus(err error) int {
 	switch {
+	// A tx of this call may still be mined, so the outcome is not final even
+	// when a rebuild reverted for the chain state: never 409.
+	case errors.Is(err, lib.ErrTxStillPending), errors.Is(err, lib.ErrEscalationFailed):
+		return http.StatusInternalServerError
 	case errors.Is(err, ErrPoolStakeOnly), errors.Is(err, ErrPoolSelfFunder):
 		return http.StatusBadRequest
-	case errors.Is(err, ErrNotSettleable), errors.Is(err, ErrPoolCapacity), isStage1PreconditionRevert(err):
+	case errors.Is(err, ErrNotSettleable), isFundingShortfall(err), isStage1PreconditionRevert(err):
 		return http.StatusConflict
 	case errors.Is(err, registries.ErrStage1NotDeployed):
 		return http.StatusNotImplemented
@@ -1040,6 +1047,11 @@ func (c *BlockchainController) closeSession(ctx *gin.Context) {
 	txHash, err := c.service.CloseSession(ctx, params.ID.Hash)
 	if err != nil {
 		c.log.Error(err)
+		// Closing an already-closed session is satisfied intent, not a server fault.
+		if errors.Is(err, ErrSessionAlreadyClosed) {
+			ctx.JSON(http.StatusConflict, structs.ErrRes{Error: ErrSessionAlreadyClosed.Error(), Progress: progress})
+			return
+		}
 		ctx.JSON(http.StatusInternalServerError, structs.ErrRes{Error: err.Error(), Progress: progress})
 		return
 	}

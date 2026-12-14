@@ -590,7 +590,7 @@ const docTemplate = `{
                         "BasicAuth": []
                     }
                 ],
-                "description": "Full flow to open a session by bidId. 409 carries existingSessionID when rejectExisting finds a live session. With fromPool the stake is drawn from the delegate-staking pool of the proxy-router wallet: 400 together with directPayment, 409 with an error when the pool cannot cover the stake, 501 on a diamond without the Stage 1 cut.",
+                "description": "Full flow to open a session by bidId. 409 carries existingSessionID when rejectExisting finds a live session. Without fromPool the router funds a stake-only open from the delegate-staking pool of the proxy-router wallet when the pool's available stake covers the whole stake, otherwise from the wallet's own MOR, and names the source in fundingSource: 409 with an error when neither covers the stake. With fromPool true the stake comes only from the pool: 400 together with directPayment, 409 with an error when the pool cannot cover the stake, 501 on a diamond without the Stage 1 cut.",
                 "consumes": [
                     "application/json"
                 ],
@@ -987,7 +987,7 @@ const docTemplate = `{
                         "BasicAuth": []
                     }
                 ],
-                "description": "Full flow to open a session by modelId. 409 carries existingSessionID when rejectExisting finds a live session. With fromPool the stake is drawn from the delegate-staking pool of the proxy-router wallet: 400 together with directPayment, 409 with an error when the pool cannot cover the stake of any provider tried, 501 on a diamond without the Stage 1 cut.",
+                "description": "Full flow to open a session by modelId. 409 carries existingSessionID when rejectExisting finds a live session. Without fromPool the router funds a stake-only open from the delegate-staking pool of the proxy-router wallet when the pool's available stake covers the whole stake, otherwise from the wallet's own MOR, and names the source in fundingSource: 409 with an error when neither covers the stake of any provider tried. With fromPool true the stake comes only from the pool: 400 together with directPayment, 409 with an error when the pool cannot cover the stake of any provider tried, 501 on a diamond without the Stage 1 cut.",
                 "consumes": [
                     "application/json"
                 ],
@@ -1057,7 +1057,7 @@ const docTemplate = `{
                         "BasicAuth": []
                     }
                 ],
-                "description": "Returns the MOR amount an open would move and every input it was derived from, for the top-scored bid or for one named bid",
+                "description": "Returns the MOR amount an open would move, every input it was derived from, and the source that would fund it (funding_source), for the top-scored bid or for one named bid",
                 "produces": [
                     "application/json"
                 ],
@@ -1094,7 +1094,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "boolean",
-                        "description": "Quote an open from the delegate-staking pool of the proxy-router wallet",
+                        "description": "Quote an open only from the delegate-staking pool of the proxy-router wallet; omitted or false quotes the source the router would choose",
                         "name": "fromPool",
                         "in": "query"
                     }
@@ -2066,7 +2066,7 @@ const docTemplate = `{
                         "BasicAuth": []
                     }
                 ],
-                "description": "Sends transaction in blockchain to open a session. With fromPool the stake is drawn from the delegate-staking pool of the proxy-router wallet: 400 together with directPayment, 409 when the pool cannot cover the stake, 501 on a diamond without the Stage 1 cut.",
+                "description": "Sends transaction in blockchain to open a session. Without fromPool the router funds a stake-only open from the delegate-staking pool of the proxy-router wallet when the pool's available stake covers the whole stake and the approval names that wallet, otherwise from the wallet's own MOR, and names the source in fundingSource: 409 when neither covers the stake. With fromPool true the stake comes only from the pool: 400 together with directPayment, 409 when the pool cannot cover the stake, 501 on a diamond without the Stage 1 cut.",
                 "consumes": [
                     "application/json"
                 ],
@@ -5883,6 +5883,17 @@ const docTemplate = `{
                 }
             }
         },
+        "structs.FundingSource": {
+            "type": "string",
+            "enum": [
+                "pool",
+                "wallet"
+            ],
+            "x-enum-varnames": [
+                "FundingSourcePool",
+                "FundingSourceWallet"
+            ]
+        },
         "structs.InputEntry": {
             "type": "object",
             "properties": {
@@ -6067,7 +6078,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "fromPool": {
-                    "description": "FromPool draws the stake from the delegate-staking pool of the\nproxy-router wallet instead of from its MOR, so the approval must name\nthat wallet. Pool sessions are stake-only: it cannot be combined with\ndirectPayment.",
+                    "description": "FromPool true draws the stake only from the delegate-staking pool of the\nproxy-router wallet, so the approval must name that wallet, and fails\nwhen the pool cannot cover it. Pool sessions are stake-only: true cannot\nbe combined with directPayment. Omitted or false, the router chooses: the\npool when its available stake covers the whole stake and the approval\nnames this wallet, otherwise the wallet's own MOR.",
                     "type": "boolean"
                 },
                 "stake": {
@@ -6079,6 +6090,19 @@ const docTemplate = `{
         "structs.OpenSessionRes": {
             "type": "object",
             "properties": {
+                "fundingSource": {
+                    "description": "FundingSource is what funded the session's stake: the delegate-staking\npool of the proxy-router wallet, or the wallet's own MOR.",
+                    "enum": [
+                        "pool",
+                        "wallet"
+                    ],
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/structs.FundingSource"
+                        }
+                    ],
+                    "example": "wallet"
+                },
                 "progress": {
                     "$ref": "#/definitions/lib.GatewayProgress"
                 },
@@ -6107,13 +6131,26 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "from_pool": {
-                    "description": "FromPool quotes an open from the wallet's delegate-staking pool.\nPoolAvailableStakeWei, set only then, is the stake the pool can draw now.",
+                    "description": "FromPool echoes a request for a pool-only quote (fromPool=true).",
                     "type": "boolean"
+                },
+                "funding_source": {
+                    "description": "FundingSource is the source an open of the quoted bid would draw the\nstake from now: the pool when fromPool=true, or when the pool's\navailable stake covers stake_wei; otherwise the wallet's own MOR.",
+                    "enum": [
+                        "pool",
+                        "wallet"
+                    ],
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/structs.FundingSource"
+                        }
+                    ]
                 },
                 "mor_supply_wei": {
                     "type": "string"
                 },
                 "pool_available_stake_wei": {
+                    "description": "PoolAvailableStakeWei is the stake the pool can draw now. It is left out\nwhen the pool was not read: a direct-payment quote, a wallet without a\npool, or a diamond without the Stage 1 cut.",
                     "type": "string"
                 },
                 "price_per_second_wei": {
@@ -6141,7 +6178,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "fromPool": {
-                    "description": "FromPool draws the stake from the delegate-staking pool of the\nproxy-router wallet instead of from its MOR. It cannot be combined with\ndirectPayment.",
+                    "description": "FromPool true draws the stake only from the delegate-staking pool of the\nproxy-router wallet and fails when the pool cannot cover it. It cannot\nbe combined with directPayment. Omitted or false, the router chooses: the\npool when its available stake covers the whole stake, otherwise the\nwallet's own MOR.",
                     "type": "boolean"
                 },
                 "maxStakeWei": {
@@ -6167,7 +6204,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "fromPool": {
-                    "description": "FromPool draws the stake from the delegate-staking pool of the\nproxy-router wallet instead of from its MOR. It cannot be combined with\ndirectPayment.",
+                    "description": "FromPool true draws the stake only from the delegate-staking pool of the\nproxy-router wallet and fails when the pool cannot cover it. It cannot\nbe combined with directPayment. Omitted or false, the router chooses: the\npool when its available stake covers the whole stake, otherwise the\nwallet's own MOR.",
                     "type": "boolean"
                 },
                 "omitProvider": {

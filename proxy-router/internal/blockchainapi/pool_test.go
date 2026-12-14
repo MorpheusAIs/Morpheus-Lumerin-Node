@@ -16,7 +16,7 @@ func TestPoolOpenRefusesDirectPayment(t *testing.T) {
 	s, ctx, duration := &BlockchainService{}, context.Background(), big.NewInt(600)
 	cases := map[string]func() error{
 		"approval": func() error {
-			_, err := s.OpenSession(ctx, nil, nil, duration, true, true, "", false)
+			_, _, err := s.OpenSession(ctx, nil, nil, duration, true, true, "", false)
 			return err
 		},
 		"bid": func() error {

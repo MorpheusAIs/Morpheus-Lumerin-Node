@@ -21,9 +21,21 @@ type ErrRes struct {
 }
 
 type OpenSessionRes struct {
-	SessionID common.Hash          `json:"sessionID" example:"0x1234"`
-	Progress  *lib.GatewayProgress `json:"progress,omitempty"`
+	SessionID common.Hash `json:"sessionID" example:"0x1234"`
+	// FundingSource is what funded the session's stake: the delegate-staking
+	// pool of the proxy-router wallet, or the wallet's own MOR.
+	FundingSource FundingSource        `json:"fundingSource,omitempty" enums:"pool,wallet" example:"wallet"`
+	Progress      *lib.GatewayProgress `json:"progress,omitempty"`
 }
+
+// FundingSource is what funds a session's stake. A stake is never split
+// between the two.
+type FundingSource string
+
+const (
+	FundingSourcePool   FundingSource = "pool"
+	FundingSourceWallet FundingSource = "wallet"
+)
 
 type ExistingSessionRes struct {
 	ExistingSessionID string `json:"existingSessionID" example:"0x1234"`
@@ -111,9 +123,15 @@ type OpenSessionStakeEstimate struct {
 	TopBidProvider     string  `json:"top_bid_provider"`
 	TopBidScore        float64 `json:"top_bid_score"`
 	Explanation        string  `json:"explanation"`
-	// FromPool quotes an open from the wallet's delegate-staking pool.
-	// PoolAvailableStakeWei, set only then, is the stake the pool can draw now.
-	FromPool              bool   `json:"from_pool"`
+	// FromPool echoes a request for a pool-only quote (fromPool=true).
+	FromPool bool `json:"from_pool"`
+	// FundingSource is the source an open of the quoted bid would draw the
+	// stake from now: the pool when fromPool=true, or when the pool's
+	// available stake covers stake_wei; otherwise the wallet's own MOR.
+	FundingSource FundingSource `json:"funding_source" enums:"pool,wallet"`
+	// PoolAvailableStakeWei is the stake the pool can draw now. It is left out
+	// when the pool was not read: a direct-payment quote, a wallet without a
+	// pool, or a diamond without the Stage 1 cut.
 	PoolAvailableStakeWei string `json:"pool_available_stake_wei,omitempty"`
 }
 
