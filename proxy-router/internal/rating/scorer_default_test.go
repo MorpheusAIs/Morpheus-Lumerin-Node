@@ -3,6 +3,7 @@ package rating
 import (
 	"fmt"
 	"math"
+	"math/big"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -152,6 +153,30 @@ func TestStakeScoreImpactLimit(t *testing.T) {
 	score2 := sc.GetScore(args)
 
 	require.Equal(t, score1, score2)
+}
+
+func TestStakeScoreAboveInt64(t *testing.T) {
+	// a stake above 2^63 wei must score as a large stake, not wrap to a negative int64
+	sc := NewScorerDefault(ScorerDefaultParamsMock())
+	args := NewScoreArgs()
+	args.PricePerSecond.SetUint64(10000000000000000)
+	args.MinStake.SetUint64(200000000000000000) // 0.2 MOR
+
+	args.ProviderStake.Mul(args.MinStake, big.NewInt(10))
+	saturated := sc.GetScore(args)
+
+	for _, mor := range []int64{10, 19, 1214, 100000} {
+		args.ProviderStake.Mul(big.NewInt(mor), big.NewInt(1000000000000000000))
+		require.Equal(t, saturated, sc.GetScore(args), "stake of %d MOR", mor)
+	}
+}
+
+func TestStakeScoreBigRatio(t *testing.T) {
+	// inside the range the score is the same ratio as before for values that fit in int64
+	min, max := big.NewInt(10), big.NewInt(100)
+	for _, v := range []int64{0, 10, 55, 100, 101} {
+		require.Equal(t, normMinMax(v, 10, 100), normMinMaxBig(big.NewInt(v), min, max), "value %d", v)
+	}
 }
 
 func TestPriceImpact(t *testing.T) {
