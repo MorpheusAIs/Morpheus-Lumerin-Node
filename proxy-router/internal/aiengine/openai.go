@@ -25,12 +25,13 @@ type OpenAI struct {
 	baseURL    string
 	apiKey     string
 	modelName  string
+	parameters ModelParameters
 	client     *http.Client
 	llmTimeout time.Duration
 	log        lib.ILogger
 }
 
-func NewOpenAIEngine(modelName, baseURL, apiKey string, llmTimeout time.Duration, log lib.ILogger, httpClient *http.Client) *OpenAI {
+func NewOpenAIEngine(modelName, baseURL, apiKey string, parameters ModelParameters, llmTimeout time.Duration, log lib.ILogger, httpClient *http.Client) *OpenAI {
 	if baseURL != "" {
 		baseURL = strings.TrimSuffix(baseURL, "/")
 	}
@@ -41,6 +42,7 @@ func NewOpenAIEngine(modelName, baseURL, apiKey string, llmTimeout time.Duration
 		baseURL:    baseURL,
 		modelName:  modelName,
 		apiKey:     apiKey,
+		parameters: parameters,
 		client:     httpClient,
 		llmTimeout: llmTimeout,
 		log:        log,
@@ -58,6 +60,10 @@ func (a *OpenAI) Prompt(ctx context.Context, compl *gcs.OpenAICompletionRequestE
 	requestBody, err := json.Marshal(compl)
 	if err != nil {
 		return fmt.Errorf("failed to encode request: %v", err)
+	}
+	requestBody, err = applyModelParameters(requestBody, a.parameters)
+	if err != nil {
+		return fmt.Errorf("failed to apply model parameters: %v", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, "POST", a.baseURL, bytes.NewReader(requestBody))
@@ -530,3 +536,93 @@ const (
 )
 
 var _ AIEngineStream = &OpenAI{}
+
+// reservedRequestFields are top-level chat-completions fields a model's
+// configured parameters may not replace: the consumer request or the adapter
+// itself sets them per call.
+var reservedRequestFields = map[string]struct{}{
+	"model":    {},
+	"messages": {},
+	"stream":   {},
+}
+
+// applyModelParameters merges a model's configured parameters into a
+// marshalled chat-completions request body. Keys are either a top-level field
+// name ("top_k") or a dotted path into a nested object
+// ("venice_parameters.include_venice_system_prompt"). A value that is valid
+// JSON is sent as that JSON value (false, 40, {"a":1}); anything else is sent
+// as a JSON string. Reserved fields are never replaced, and a path that cannot
+// be written (an empty segment, or a parent that is not an object) is skipped:
+// a misconfigured parameter must not break consumer traffic.
+func applyModelParameters(body []byte, parameters ModelParameters) ([]byte, error) {
+	if len(parameters) == 0 {
+		return body, nil
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, err
+	}
+	for key, value := range parameters {
+		segments := strings.Split(key, ".")
+		if !usableParameterPath(segments) {
+			continue
+		}
+		setNestedField(payload, segments, encodeParameterValue(value))
+	}
+	return json.Marshal(payload)
+}
+
+// usableParameterPath reports whether key's segments name a field the adapter
+// should write.
+func usableParameterPath(segments []string) bool {
+	if len(segments) == 0 {
+		return false
+	}
+	if _, reserved := reservedRequestFields[segments[0]]; reserved {
+		return false
+	}
+	for _, segment := range segments {
+		if segment == "" {
+			return false
+		}
+	}
+	return true
+}
+
+// encodeParameterValue turns a configured string into the JSON value sent
+// upstream: valid JSON is passed through, anything else becomes a JSON string.
+func encodeParameterValue(value string) json.RawMessage {
+	if json.Valid([]byte(value)) {
+		return json.RawMessage(value)
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return json.RawMessage(`""`)
+	}
+	return encoded
+}
+
+// setNestedField writes value at path inside payload, creating intermediate
+// objects as needed. A path whose parent exists as a non-object is skipped,
+// leaving the existing field untouched.
+func setNestedField(payload map[string]json.RawMessage, path []string, value json.RawMessage) {
+	if len(path) == 1 {
+		payload[path[0]] = value
+		return
+	}
+	var child map[string]json.RawMessage
+	if raw, exists := payload[path[0]]; exists {
+		if err := json.Unmarshal(raw, &child); err != nil {
+			return
+		}
+	}
+	if child == nil {
+		child = map[string]json.RawMessage{}
+	}
+	setNestedField(child, path[1:], value)
+	nested, err := json.Marshal(child)
+	if err != nil {
+		return
+	}
+	payload[path[0]] = nested
+}
