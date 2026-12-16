@@ -32,7 +32,6 @@ type MORRPCController struct {
 	sessionSema    *SessionSemaphore // Limits to 1 concurrent request per session
 	modelHealth    system.ModelHealthReporter
 	relayClient    *http.Client // every request of the NEAR relay
-	nearKeys       nearKeyConfigCache
 }
 
 type SendResponse func(*msg.RpcResponse) error

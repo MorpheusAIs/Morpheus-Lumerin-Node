@@ -57,7 +57,7 @@ func (passThrough) DecryptSSE(source io.ReadCloser) io.ReadCloser {
 func offlineClient() (*Client, *atomic.Int32) {
 	c := NewClient(&lib.LoggerMock{})
 	builds := new(atomic.Int32)
-	c.build = func(context.Context, string, json.RawMessage, nearrelay.Routes) (*verification, error) {
+	c.build = func(context.Context, string, nearrelay.Routes) (*verification, error) {
 		builds.Add(1)
 		selected := sdk.VerifiedAttestation{Signer: signerOf(testModelKey)}
 		return &verification{
@@ -96,7 +96,7 @@ func receiptClient(contentType string, response string, sign func(request, respo
 
 // post sends body the way the stock adapter does, through the client of one chat.
 func post(c *Client, session common.Hash, upstream http.RoundTripper, body string) (*http.Response, func(context.Context) nearrelay.Reply, error) {
-	client, settle := c.Chat(session, testUpstreamModel, nil, nearrelay.Routes{InSession: upstream})
+	client, settle := c.Chat(session, testUpstreamModel, nearrelay.Routes{InSession: upstream})
 	resp, err := client.Post(nearrelay.ChatCompletionsURL, "application/json", strings.NewReader(body))
 	return resp, settle, err
 }

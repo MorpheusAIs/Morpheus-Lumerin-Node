@@ -97,7 +97,7 @@ func (p *ProxyServiceSender) PrepareRelay(ctx context.Context, providerURL strin
 	}
 
 	key := relayModel{providerAddr, modelID}
-	if err := p.nearClient.Prepare(ctx, descriptor.Upstream, descriptor.KeyConfig, p.relayRoutes(ctx, providerURL, common.Hash{})); err != nil {
+	if err := p.nearClient.Prepare(ctx, descriptor.Upstream, p.relayRoutes(ctx, providerURL, common.Hash{})); err != nil {
 		p.relayFailures.Store(key, time.Now())
 		return false, err
 	}
@@ -135,8 +135,7 @@ func (p *ProxyServiceSender) isRelayed(session *sessionrepo.SessionModel) bool {
 }
 
 // describeRelay returns the provider's signed answer on how it serves the model.
-// Only a complete description of a relay is remembered, so a signed "no" is
-// always a fresh one.
+// Only a relay is remembered, so a signed "no" is always a fresh one.
 func (p *ProxyServiceSender) describeRelay(ctx context.Context, providerURL string, providerAddr common.Address, modelID common.Hash) (*msgs.RelayDescriptor, error) {
 	key := relayModel{providerAddr, modelID}
 	if known, ok := p.relayDescriptors.Load(key); ok {
@@ -188,7 +187,7 @@ func (p *ProxyServiceSender) describeRelay(ctx context.Context, providerURL stri
 	if descriptor.Scheme != "" && descriptor.Scheme != nearrelay.Scheme {
 		return nil, lib.WrapError(ErrRelayDescribe, errors.New("unknown relay scheme"))
 	}
-	if descriptor.Scheme == nearrelay.Scheme && len(descriptor.KeyConfig) > 0 {
+	if descriptor.Scheme == nearrelay.Scheme {
 		p.relayDescriptors.Store(key, rememberedDescriptor{&descriptor, time.Now()})
 	}
 	return &descriptor, nil
@@ -250,7 +249,7 @@ func (p *ProxyServiceSender) sendRelayedPrompt(ctx context.Context, sessionID co
 			log.Errorf("failed to save a relayed session: %s", err)
 		}
 	}
-	client, settle := p.nearClient.Chat(sessionID, descriptor.Upstream, descriptor.KeyConfig, p.relayRoutes(ctx, provider.Url, sessionID))
+	client, settle := p.nearClient.Chat(sessionID, descriptor.Upstream, p.relayRoutes(ctx, provider.Url, sessionID))
 	engine := aiengine.NewOpenAIEngine(descriptor.Upstream, nearrelay.ChatCompletionsURL, "", 0, p.log, client)
 	relayed := *prompt // the adapter writes its model name into the request
 	err = engine.Prompt(ctx, &relayed, func(ctx context.Context, completion gcs.Chunk, engineErr *gcs.AiEngineErrorResponse) error {

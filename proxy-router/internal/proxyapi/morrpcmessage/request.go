@@ -220,10 +220,6 @@ type RelayDescriptor struct {
 	Scheme string `json:"scheme"`
 	// Upstream is the NEAR model id.
 	Upstream string `json:"upstream,omitempty"`
-	// KeyConfig is NEAR's ohttp_attestation object as NEAR sent it. The
-	// provider's signature does not vouch for it: NEAR's own, inside it, does.
-	// Absent when the provider could not fetch it.
-	KeyConfig json.RawMessage `json:"keyconfig,omitempty"`
 }
 
 // RelayReq is network.relay: an OHTTP request the provider posts to NEAR without

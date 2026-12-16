@@ -3,14 +3,11 @@ package proxyapi
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/aiengine"
@@ -20,7 +17,6 @@ import (
 	m "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/proxyapi/morrpcmessage"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/system"
 	"github.com/ethereum/go-ethereum/common"
-	"golang.org/x/sync/singleflight"
 )
 
 // The provider side of a NEAR relay. The consumer verifies NEAR and encrypts to
@@ -34,12 +30,6 @@ const (
 	// session.relay.
 	relayAnonymousTimeout = time.Minute
 	relaySessionTimeout   = 30 * time.Minute
-	// nearKeyConfigTTL is how long NEAR's OHTTP key config is reused.
-	nearKeyConfigTTL = 10 * time.Minute
-	// nearKeyConfigTimeout leaves the consumer time to read the descriptor: it
-	// waits 5 seconds for it.
-	nearKeyConfigTimeout = 4 * time.Second
-	nearReportMaxBytes   = 1 << 20
 )
 
 var (
@@ -49,15 +39,6 @@ var (
 	ErrNotNearRelay  = errors.New("this model is not served through a NEAR relay")
 	ErrNoNearRelay   = errors.New("this provider serves no NEAR relay model")
 )
-
-// nearKeyConfigCache holds NEAR's ohttp_attestation object. Calls that find it
-// expired share one request to NEAR.
-type nearKeyConfigCache struct {
-	group  singleflight.Group
-	mu     sync.Mutex
-	config json.RawMessage
-	at     time.Time
-}
 
 // newRelayClient returns the client for every request to NEAR. It follows no
 // redirect: the key and the relayed bytes go to the compiled URL or nowhere.
@@ -121,7 +102,7 @@ func (s *ProxyReceiver) withRelayMarks(reports []system.ModelHealthReport) []sys
 
 // networkRelayDescribe answers, signed, whether this provider relays a model to
 // NEAR and under which NEAR model id.
-func (s *MORRPCController) networkRelayDescribe(ctx context.Context, msg m.RPCMessage, sendResponse SendResponse, sourceLog lib.ILogger) error {
+func (s *MORRPCController) networkRelayDescribe(_ context.Context, msg m.RPCMessage, sendResponse SendResponse, sourceLog lib.ILogger) error {
 	var req m.RelayDescribeReq
 	if err := json.Unmarshal(msg.Params, &req); err != nil {
 		return lib.WrapError(ErrUnmarshal, err)
@@ -132,13 +113,8 @@ func (s *MORRPCController) networkRelayDescribe(ctx context.Context, msg m.RPCMe
 
 	descriptor := m.RelayDescriptor{Nonce: req.Nonce, ModelID: req.ModelID}
 	if cfg, ok := s.service.nearModels()[req.ModelID]; ok {
-		keyConfig, err := s.nearKeyConfig(ctx)
-		if err != nil {
-			sourceLog.Warnf("NEAR relay described without a key config: %s", err)
-		}
 		descriptor.Scheme = nearrelay.Scheme
 		descriptor.Upstream = cfg.ModelName
-		descriptor.KeyConfig = keyConfig
 	}
 
 	res, err := s.morRpc.RelayDescribeResponse(msg.ID, s.prKey, descriptor)
@@ -147,67 +123,6 @@ func (s *MORRPCController) networkRelayDescribe(ctx context.Context, msg m.RPCMe
 		return err
 	}
 	return sendResponse(res)
-}
-
-// nearKeyConfig returns NEAR's signed OHTTP key config. The consumer checks the
-// signature in it, so it is passed on as NEAR sent it.
-func (s *MORRPCController) nearKeyConfig(ctx context.Context) (json.RawMessage, error) {
-	cache := &s.nearKeys
-	cache.mu.Lock()
-	keyConfig, at := cache.config, cache.at
-	cache.mu.Unlock()
-	if keyConfig != nil && time.Since(at) < nearKeyConfigTTL {
-		return keyConfig, nil
-	}
-
-	fetched, err, _ := cache.group.Do("", func() (any, error) {
-		keyConfig, err := s.fetchNearKeyConfig(ctx)
-		if err != nil {
-			return nil, err
-		}
-		cache.mu.Lock()
-		cache.config, cache.at = keyConfig, time.Now()
-		cache.mu.Unlock()
-		return keyConfig, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return fetched.(json.RawMessage), nil
-}
-
-func (s *MORRPCController) fetchNearKeyConfig(ctx context.Context) (json.RawMessage, error) {
-	ctx, cancel := context.WithTimeout(ctx, nearKeyConfigTimeout)
-	defer cancel()
-
-	nonce := make([]byte, 32)
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, err
-	}
-	url := nearrelay.ReportURL + "?signing_algo=ed25519&include_tls_fingerprint=false&nonce=" + hex.EncodeToString(nonce)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	res, err := s.relayClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("NEAR answered the report request with status %d", res.StatusCode)
-	}
-
-	var report struct {
-		KeyConfig json.RawMessage `json:"ohttp_attestation"`
-	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, nearReportMaxBytes)).Decode(&report); err != nil {
-		return nil, fmt.Errorf("cannot read NEAR's report: %w", err)
-	}
-	if len(report.KeyConfig) == 0 {
-		return nil, errors.New("NEAR's report holds no OHTTP key config")
-	}
-	return report.KeyConfig, nil
 }
 
 // networkRelay forwards an OHTTP request without the provider's key. The

@@ -95,6 +95,7 @@ What is different from other chat models:
 - **About 15 MiB per request**, attachments included.
 - **Your computer's clock must be right.** NEAR refuses a request when the clock is off by more than 5 minutes.
 - **Your network must reach NVIDIA.** Your node asks NVIDIA's attestation service at `nras.attestation.nvidia.com` to confirm the graphics cards. NVIDIA refuses some networks. On such a network you cannot use these models.
+- **Your network must reach NEAR directly.** Your node asks `cloud-api.near.ai` itself, not through the provider, for the proof of NEAR's gateway and for a list of the machines that serve the model. So NEAR sees your IP address together with the model and, by timing, which provider you then use. A proxy or firewall that inspects TLS breaks this check.
 - **No way around a failed check.** You get an error, and the prompt is not sent in another way.
 
 The protection has limits. Read [what stays visible](/providers/full/near-backend#what-stays-visible) and the [limits](/providers/full/near-backend#limits). Error messages are explained in [Troubleshooting](/consumers/troubleshooting#near-session-does-not-open-or-a-prompt-is-refused).

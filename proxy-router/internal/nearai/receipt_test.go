@@ -70,7 +70,7 @@ func TestReceiptRule(t *testing.T) {
 		if tc.want == "failed" {
 			wantBuilds = 2
 		}
-		_ = c.Prepare(context.Background(), testUpstreamModel, nil, nearrelay.Routes{})
+		_ = c.Prepare(context.Background(), testUpstreamModel, nearrelay.Routes{})
 		if reply != (nearrelay.Reply{ID: "c1", Receipt: tc.want}) || builds.Load() != wantBuilds {
 			t.Errorf("%s: reply %+v, %d verification(s); want %s, %d", tc.name, reply, builds.Load(), tc.want, wantBuilds)
 		}

@@ -36,10 +36,12 @@ Some `tee` models are [served through NEAR](/consumers/chat#models-served-throug
 
 | The error contains | What it means | What to do |
 |--------------------|---------------|------------|
-| `signed by an unknown gateway key` | NEAR changed its gateway key, and your release does not know the new one | Update MorpheusUI or the proxy-router. No setting can replace the update |
-| `unknown OS image`, `does not run NEAR's app` or `does not get its keys from NEAR's KMS` | A machine that serves the model is set up differently from what your release knows | Update too. If there is no newer release yet, use another model |
+| `must reach cloud-api.near.ai directly` | Your node fetches some of the proofs from NEAR itself, not through the provider, and could not connect to it | Allow outbound HTTPS to `cloud-api.near.ai`, without TLS inspection. Another provider does not help |
+| `may intercept TLS` | Something on your network, such as a proxy, firewall or antivirus that inspects TLS, replaced NEAR's certificate. Your node accepts the gateway only on the connection whose certificate its proof names | Exempt `cloud-api.near.ai` from TLS inspection, or use another network |
 | `this network must reach nras.attestation.nvidia.com` | NVIDIA must confirm the graphics cards. Its attestation service refused your network, or your node could not reach it | Use a network or VPN exit that reaches `nras.attestation.nvidia.com`. Another provider does not help |
 | `quote.collateral_unavailable` | Your node cannot reach Intel's service, which it needs for the check | Allow outbound access to `api.trustedservices.intel.com` and `certificates.trustedservices.intel.com` |
+| Any other `gateway report`, `gateway attestation` or `gateway key config` error | NEAR's gateway answered with an error, or its proof did not pass the check. Every NEAR model goes through it | Try again later. Another provider does not help |
+| `model identity` or `trusted hosts` | A machine that serves the model is set up differently from the ones that NEAR shows your node directly, or its proof does not say clearly how it is set up. This can happen while NEAR changes its machines | Try again in a few minutes. If the error stays, use another model. Another provider of the same NEAR model does not help |
 | `NEAR serves no attested TEE for this model` | The provider set a NEAR model that does not run in NEAR's TEEs, or NEAR does not serve it right now | Use another provider or model |
 | HTTP `400` from NEAR on every prompt, while sessions open normally | Your computer's clock is probably off by more than 5 minutes | Turn on automatic time |
 | `must be a "data:" URL` | The message holds a web link to an image, audio or video | Put the file into the request as a `data:` URL |

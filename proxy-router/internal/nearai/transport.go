@@ -23,7 +23,6 @@ const contentTypeEventStream = "text/event-stream"
 type roundTripper struct {
 	c         *Client
 	upstream  string
-	keyConfig json.RawMessage
 	routes    nearrelay.Routes
 	cacheSalt string
 
@@ -73,7 +72,7 @@ func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 
 	ctx := req.Context()
-	v, err := rt.c.ensure(ctx, rt.upstream, rt.keyConfig, rt.routes)
+	v, err := rt.c.ensure(ctx, rt.upstream, rt.routes)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +86,7 @@ func (rt *roundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 		// once more, encrypted anew from the plaintext.
 		discard(ex.response.Body)
 		rt.c.drop(rt.upstream, v)
-		if v, err = rt.c.ensure(ctx, rt.upstream, rt.keyConfig, rt.routes); err != nil {
+		if v, err = rt.c.ensure(ctx, rt.upstream, rt.routes); err != nil {
 			return nil, err
 		}
 		if ex, err = rt.send(ctx, v, body, req.Header.Get("Accept")); err != nil {

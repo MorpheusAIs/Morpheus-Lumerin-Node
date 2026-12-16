@@ -29,6 +29,25 @@ func stepError(step string, err error) error {
 	return fmt.Errorf("%s: %w", step, err)
 }
 
+// gatewayError names a failed step of asking NEAR's gateway directly, not
+// through a provider. So a failed connection says where this network must
+// reach, and a TLS key that the gateway's report does not bind says that
+// something on the way may have replaced NEAR's certificate.
+func gatewayError(step string, err error) error {
+	var sdkErr *sdk.Error
+	if errors.As(err, &sdkErr) {
+		switch sdkErr.Code {
+		case "api.transport_failed":
+			if !errors.Is(err, context.Canceled) { // a caller that left says nothing about the network
+				err = fmt.Errorf("NEAR's gateway cannot be reached from this network: this node must reach cloud-api.near.ai directly: %w", err)
+			}
+		case "binding.spki_fingerprint_mismatch":
+			err = fmt.Errorf("cloud-api.near.ai answered with a TLS certificate that NEAR's gateway did not attest, so something on this network may intercept TLS: %w", err)
+		}
+	}
+	return stepError(step, err)
+}
+
 // causeOf returns what lies under an SDK error code, for the log. It is for
 // attestation errors only: nothing in them comes from a request or a response.
 func causeOf(err error) string {

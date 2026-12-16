@@ -3,7 +3,7 @@ title: "NEAR AI Cloud relay"
 description: "Serve a TEE chat model from NEAR AI Cloud without a SecretVM: the consumer's node verifies NEAR and encrypts to it, and your P-Node only forwards bytes it cannot read. Setup, what stays visible, limits, and troubleshooting."
 audience: ["provider-full", "provider-resale", "consumer", "developer"]
 product: ["proxy-router"]
-last_verified: "2026-12-14"
+last_verified: "2026-12-16"
 ---
 
 [NEAR AI Cloud](https://docs.near.ai/cloud/private-inference) runs chat models inside TEEs: machines whose hardware keeps the memory closed even to the people who operate them. A provider can offer such a model on Morpheus as a **NEAR relay**:
@@ -18,6 +18,7 @@ flowchart TD
   C["Consumer's node"] -->|"encrypted prompt"| P["Your P-Node"]
   P -->|"same bytes + your API key"| G["NEAR's gateway (TEE)"]
   G --> M["Model (TEE)"]
+  C -.->|"checks first, directly"| G
   C -.->|"checks first"| M
 ```
 
@@ -29,12 +30,12 @@ The consumer needs a MorpheusUI or proxy-router release that supports NEAR relay
 
 ## What the consumer's node checks
 
-1. **NEAR's gateway.** NEAR's entry point signs the key that connections to it are encrypted with. The consumer's node accepts only the signature of a gateway key that is built into its release.
-2. **The machines that run the model.** The node asks NEAR for fresh proof of every machine that serves the model. The processor's signature must hold against Intel's certificates, NVIDIA must confirm the graphics cards, and the machine must run NEAR's app on a system image that the release knows. If one machine fails, the model is not used.
+1. **NEAR's gateway.** The node asks NEAR's entry point at `cloud-api.near.ai` for fresh proof itself, over a direct connection, not through your P-Node. The proof must hold against Intel's certificates and must name the TLS certificate of that very connection. The gateway key in the proof must sign the key that requests to the gateway are encrypted with.
+2. **The machines that run the model.** The node asks NEAR, through your P-Node, for fresh proof of every machine that serves the model. The processor's signature must hold against Intel's certificates, and NVIDIA must confirm the graphics cards. The node also asks NEAR directly which machines serve the model. Each machine in the proof must have the same operating system image, app and key service (which gives the app its keys) as a machine in that direct answer. If one machine fails, the model is not used.
 3. **Every prompt.** The node encrypts it for the checked model machines, and once more for the gateway. Only then does it go to your P-Node.
 4. **Every answer.** After the answer has arrived, the node fetches a receipt and checks that the model's TEE signed exactly the bytes that were sent and received.
 
-Checks 1 and 2 run before a session is opened, so no MOR is locked if they fail. A passed check is reused for one hour and then repeated.
+Checks 1 and 2 run before a session is opened, so no MOR is locked if they fail. A passed check is reused for one hour and then repeated. A passed check 2 keeps the gateway's encryption key that check 1 gave it for its own hour, so that key can be up to two hours old.
 
 If one of the first three steps fails, the request fails. The node never sends the prompt in another way instead. A wrong receipt blocks the session. A missing receipt only marks the reply as unverified.
 
@@ -106,7 +107,7 @@ If one of the first three steps fails, the request fails. The node never sends t
 
 - **It forwards.** Relayed bytes go only to `https://cloud-api.near.ai/ohttp`. Your API key is added only to requests that the consumer of an open session has signed. The log holds the consumer's address, the session id, NEAR's status, byte counts and the duration. It never holds the bytes or the key.
 - **It serves chat completions only.** For this model your node refuses a session without the relay, and every other request that carries content.
-- **It fetches NEAR's proofs for consumers without a session.** They need them before they open a session. This does not use your API key. Only a node with a `near-relay` model does this.
+- **It forwards the requests for the model's proofs, also without a session.** Consumers need them before they open a session. This does not use your API key. Only a node with a `near-relay` model does this. The proof of NEAR's gateway does not pass your node: consumers fetch it from NEAR directly.
 - **It checks its own setup.** The regular health check sends a small arithmetic question of its own to `apiUrl` with your key. It shows a wrong key, missing credits or a wrong model name.
 
 Two things work differently from other models, because your node cannot read the traffic:
@@ -123,18 +124,20 @@ NEAR bills you by the token, while a session pays you by the second. Your node c
 | Your P-Node, and anyone on the network between the consumer and you | The consumer's IP address, the session id, when and how often requests are made, their padded size, the number of chunks in an answer, and the NEAR model id |
 | You, in the usage export of your NEAR account | For each request: the model, the exact number of input, output and cached tokens, and the response id |
 | NEAR's gateway, which runs in a TEE of its own | The model id, whether the answer is streamed, the sizes and the token counts |
+| NEAR, when the consumer's node asks it directly (checks 1 and 2) | The consumer's IP address together with the NEAR model id, about once an hour for each such model in use. The provider asks about the same model seconds later, so by timing NEAR can also link that IP to the provider |
 
 None of them sees the messages, roles, tools, request parameters or answers.
 
 ## Limits
 
 - **Recorded traffic stays at risk if a key leaks.** There is no forward secrecy. Someone who records the encrypted bytes and later gets NEAR's model key can read them.
-- **The source code is not checked.** The proof shows that NEAR's app runs on a known system image. It does not show which source code the app was built from, or that the machine stands in NEAR's data center.
+- **Trust rests on whoever holds a valid TLS certificate for `cloud-api.near.ai`, and on NEAR's gateway software.** The node takes the gateway key from the server that answers there, if its proof holds against Intel's certificates and names that server's certificate. The gateway passes on the proofs of the model machines. A compromised gateway could point consumers to a TEE that is not NEAR's.
+- **NEAR itself says which model machines to accept.** In check 2 both the proof and the direct answer come from NEAR's gateway. A provider cannot change the proof anyway, because it is encrypted between the gateway and the consumer's node. So for now the comparison is only a second barrier, and it does not protect against a compromised gateway. MorpheusUI and the proxy-router have no list of NEAR's keys or machines built in, so NEAR can change its keys, key service and system images without a new release. A separate trusted list that does not depend on the gateway may replace the direct answer later.
+- **Some things are not checked.** The node does not check which system image, app and key service the gateway itself has, which version of the app a model machine runs, or which source code it was built from. The proofs show genuine Intel and NVIDIA hardware, but not that it stands in NEAR's data center.
 - **A TEE does not protect against a bug in the software inside it.** On 8 November 2026 an attacker ran code on one NEAR inference server. [NEAR's report](https://near.ai/blog/security-incident-report-sglang-vulnerability) says that requests on that server could have been observed, confidential mode included, and that the hole is fixed. It does not mention the keys that the models sign with. We know of no evidence that such a key leaked, but the consumer's node could not notice it if one had.
 - **All machines of one model share one key.** A receipt shows that a holder of that key produced the answer, not which machine.
-- **Machines that still miss an Intel security update are accepted.** Intel reports them as `OutOfDate`.
+- **Machines that still miss an Intel security update are accepted.** Intel reports them as `OutOfDate` or `TDRelaunchAdvised`.
 - **The provider chooses the NEAR model.** Nothing compares it with the name on chain. The consumer can see [which model answered](/reference/api-endpoints#session-tee-status). The prompt stays inside a NEAR TEE in any case.
-- **NEAR can change its keys or system images.** Then NEAR sessions stop for all consumers until they update to a release that knows the new values. A new image on one machine is enough to stop that machine's model. Nothing leaks: the consumer's node refuses to send.
 - **A session belongs to one device.** See the [warning for consumers](/consumers/chat#use-the-session-on-one-device).
 
 ## Which consumers can use it
@@ -143,6 +146,7 @@ None of them sees the messages, roles, tools, request parameters or answers.
 |----------|--------------|
 | MorpheusUI or a proxy-router with NEAR relay support | Uses the model through the relay |
 | The same, on a network that NVIDIA's attestation service refuses | Cannot use the model. Its node must reach `nras.attestation.nvidia.com` to check the graphics cards |
+| The same, on a network that cannot reach `cloud-api.near.ai` directly or that intercepts TLS | Cannot use the model. Its node fetches the proof of NEAR's gateway from NEAR itself |
 | Older MorpheusUI or proxy-router | Skips your bid: your node reports the model to it as `tee_unverified` |
 | Mobile apps, and other apps built on the mobile SDK | Skip your bid in the same way. They have no NEAR support yet |
 | A client that calls `POST /proxy/sessions/initiate` | Refused. Open the session with [`POST /blockchain/models/{id}/session`](/reference/api-endpoints#open-session-by-model-id) instead |
@@ -158,6 +162,5 @@ This table is for providers. Consumers find their errors in [Consumer troublesho
 | A ping shows `tee_unverified` without `relayStatus` | The entry still has another `apiType`, or the node that you ping from is too old to show the field |
 | `/healthcheck` says `unhealthy` with `httpStatus` `401` or `402` | NEAR refuses your API key, or your NEAR account has no credits |
 | The model is missing in `GET /v1/models/attestation` | Normal. That list holds the backends that your node checks. Consumers check NEAR themselves |
-| Log: `NEAR relay described without a key config` | Your node could not read NEAR's public report in time. Check the outbound access to `cloud-api.near.ai`. New consumers cannot open a session until it works |
 | Log: `NEAR did not answer` | The connection to `cloud-api.near.ai` failed or took too long |
 | Log: `this model is served only through a NEAR relay` | A consumer without NEAR support tried to use the model. Nothing to fix on your side |

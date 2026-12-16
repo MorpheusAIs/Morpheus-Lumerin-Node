@@ -7,7 +7,6 @@ package nearrelay
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -20,7 +19,6 @@ const (
 	BaseURL            = "https://cloud-api.near.ai/v1"
 	ChatCompletionsURL = BaseURL + "/chat/completions"
 	OHTTPURL           = "https://cloud-api.near.ai/ohttp"
-	ReportURL          = BaseURL + "/attestation/report"
 )
 
 // Outcomes of the receipt check of one reply.
@@ -44,14 +42,13 @@ type Reply struct {
 }
 
 // Client verifies NEAR for a consumer and talks to it through a provider's
-// routes. upstream is the NEAR model id and keyConfig NEAR's ohttp_attestation
-// object, both as the provider stated them.
+// routes. upstream is the NEAR model id as the provider stated it.
 type Client interface {
 	// Prepare returns nil once NEAR is verified for the model.
-	Prepare(ctx context.Context, upstream string, keyConfig json.RawMessage, r Routes) error
+	Prepare(ctx context.Context, upstream string, r Routes) error
 	// Chat returns the HTTP client for one chat request of the stock OpenAI
 	// adapter, and settle, which checks the receipt of that exchange. Call
 	// settle once the adapter has returned. The session separates the prompt
 	// cache: no other session shares it.
-	Chat(session common.Hash, upstream string, keyConfig json.RawMessage, r Routes) (client *http.Client, settle func(context.Context) Reply)
+	Chat(session common.Hash, upstream string, r Routes) (client *http.Client, settle func(context.Context) Reply)
 }

@@ -2,8 +2,8 @@ package nearai
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"slices"
@@ -38,6 +38,35 @@ func acceptedTCBStatuses() []string {
 	return []string{"UpToDate", "OutOfDate", "TDRelaunchAdvised"}
 }
 
+// verificationOptions is what every report of NEAR must meet. The SDK looks for
+// GPU evidence in model reports only.
+func verificationOptions() sdk.VerificationOptions {
+	return sdk.VerificationOptions{
+		Policy:      sdk.AttestationPolicy{AcceptedTCBStatuses: acceptedTCBStatuses(), RequireGPUEvidence: true},
+		GPUVerifier: sdk.CreateGPUEvidenceVerifier(sdk.GPUVerifierOptions{HTTPClient: directClient()}),
+	}
+}
+
+// directClient is for the hosts that the consumer asks itself, not through a
+// provider: NEAR's gateway and NVIDIA. It checks certificates against the
+// system roots and gives up soon where a host cannot be reached.
+func directClient() *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
+			Proxy:               http.ProxyFromEnvironment,
+			DialContext:         (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
+			TLSHandshakeTimeout: 10 * time.Second,
+			IdleConnTimeout:     10 * time.Second,
+		},
+		Timeout: evidenceTimeout,
+	}
+}
+
+// directAPI asks NEAR itself, not through a provider.
+func directAPI() (*sdk.AttestationClient, error) {
+	return sdk.NewAttestationClient(sdk.ClientOptions{BaseURL: nearrelay.BaseURL, HTTPClient: directClient()})
+}
+
 // verification is the outcome of one passed verification of a model. It is
 // read-only once built, and holds for any provider that relays the model.
 type verification struct {
@@ -53,14 +82,58 @@ type verification struct {
 	ohttp func(route http.RoundTripper) (http.RoundTripper, error)
 }
 
-// attest verifies NEAR for one model through a provider's routes. The provider
-// is not trusted: the gateway key is compiled in, and the model hosts are asked
-// inside OHTTP with a nonce of our own. A result the SDK returns together with
-// an error is never used.
-func attest(ctx context.Context, upstream string, keyConfig json.RawMessage, r nearrelay.Routes) (*verification, error) {
-	config, err := acceptKeyConfig(keyConfig)
+// attestGateway fetches the report of NEAR's gateway directly, with a fresh
+// nonce, and returns the OHTTP key config that the attested gateway key signed.
+func attestGateway(ctx context.Context, api *sdk.AttestationClient, options sdk.VerificationOptions) ([]byte, error) {
+	// The SDK asks for the TLS binding unless it is told not to.
+	fetched, err := retryOnce(ctx, func() (sdk.FetchedGatewayAttestation, error) {
+		return api.FetchGatewayAttestation(ctx, sdk.FetchOptions{SigningAlgo: signingAlgo})
+	})
+	if err != nil {
+		return nil, gatewayError("gateway report", err)
+	}
+	return checkGateway(ctx, fetched, options)
+}
+
+// checkGateway returns the OHTTP key config of a fetched gateway report if the
+// attested gateway key signed it. The report must bind the TLS key of the
+// connection that served it, and the SDK compares the two. So only a holder of
+// NEAR's TLS certificate, inside an attested TEE, can have sent it.
+func checkGateway(ctx context.Context, fetched sdk.FetchedGatewayAttestation, options sdk.VerificationOptions) ([]byte, error) {
+	gateway, err := retryOnce(ctx, func() (sdk.VerifiedAttestation, error) {
+		return sdk.VerifyGatewayAttestation(ctx, fetched.Attestation, fetched.ClientBinding, options)
+	})
+	if err != nil {
+		return nil, gatewayError("gateway attestation", err)
+	}
+	// FetchGatewayAttestation already refuses a report that binds no TLS key,
+	// but VerifyGatewayAttestation passes one, so the refusal is kept here too:
+	// without the binding nothing ties the gateway key to the connection.
+	if gateway.SPKIFingerprint == "" {
+		return nil, errors.New("gateway attestation: the report binds no TLS key")
+	}
+	if fetched.OHTTPAttestation == nil {
+		return nil, errors.New("gateway key config: NEAR sent none")
+	}
+	config, err := sdk.VerifyOHTTPKeyConfig(*fetched.OHTTPAttestation, gateway.Signer)
 	if err != nil {
 		return nil, stepError("gateway key config", err)
+	}
+	return config, nil
+}
+
+// attest verifies NEAR for one model through a provider's routes. The provider
+// is not trusted: the key config that wraps them comes from NEAR's gateway
+// directly, and the model hosts are asked inside OHTTP with a nonce of our own.
+// A result the SDK returns together with an error is never used.
+func (c *Client) attest(ctx context.Context, upstream string, r nearrelay.Routes) (*verification, error) {
+	config, err := c.gatewayKeyConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	trusted, err := trustedHosts(ctx, upstream)
+	if err != nil {
+		return nil, err
 	}
 	ohttp := func(route http.RoundTripper) (http.RoundTripper, error) {
 		return sdk.NewOHTTPTransport(config, nearrelay.BaseURL, route, nil)
@@ -69,37 +142,14 @@ func attest(ctx context.Context, upstream string, keyConfig json.RawMessage, r n
 	if err != nil {
 		return nil, stepError("evidence client", err)
 	}
-
-	fetched, err := retryOnce(ctx, func() (sdk.FetchedModelAttestations, error) {
-		return api.FetchModelAttestations(ctx, upstream, sdk.FetchOptions{SigningAlgo: signingAlgo})
-	})
-	if refusedByCatalogue(err) {
-		return nil, stepError(errNoAttestedTEE.Error(), err)
-	}
+	fetched, err := modelReports(ctx, api, upstream)
 	if err != nil {
 		return nil, stepError("model reports", err)
 	}
-	// The SDK returns an empty list without an error when NEAR sends none.
-	if len(fetched.Attestations) == 0 {
-		return nil, errNoAttestedTEE
-	}
 
-	// NVIDIA is asked directly, on a transport of its own that gives up soon
-	// where NVIDIA cannot be reached.
-	nvidia := &http.Transport{
-		Proxy:               http.ProxyFromEnvironment,
-		DialContext:         (&net.Dialer{Timeout: 10 * time.Second}).DialContext,
-		TLSHandshakeTimeout: 10 * time.Second,
-		IdleConnTimeout:     10 * time.Second,
-	}
-	options := sdk.VerificationOptions{
-		Policy: sdk.AttestationPolicy{AcceptedTCBStatuses: acceptedTCBStatuses(), RequireGPUEvidence: true},
-		GPUVerifier: sdk.CreateGPUEvidenceVerifier(sdk.GPUVerifierOptions{
-			HTTPClient: &http.Client{Transport: nvidia, Timeout: evidenceTimeout},
-		}),
-	}
 	// Any of the hosts may serve a request, so one that does not verify fails
 	// the whole verification.
+	options := verificationOptions()
 	models := make([]sdk.VerifiedAttestation, 0, len(fetched.Attestations))
 	for _, report := range fetched.Attestations {
 		verified, err := retryOnce(ctx, func() (sdk.VerifiedAttestation, error) {
@@ -108,7 +158,7 @@ func attest(ctx context.Context, upstream string, keyConfig json.RawMessage, r n
 		if err != nil {
 			return nil, stepError("model attestation", err)
 		}
-		if err := checkIdentity(verified.Report); err != nil {
+		if err := checkIdentity(verified.Report, trusted); err != nil {
 			return nil, stepError("model identity", err)
 		}
 		models = append(models, verified)
@@ -129,17 +179,22 @@ func attest(ctx context.Context, upstream string, keyConfig json.RawMessage, r n
 	}, nil
 }
 
-// acceptKeyConfig returns the OHTTP key config in NEAR's ohttp_attestation
-// object if a compiled gateway key signed it.
-func acceptKeyConfig(keyConfig json.RawMessage) ([]byte, error) {
-	var signed sdk.OHTTPAttestation
-	if err := json.Unmarshal(keyConfig, &signed); err != nil {
-		return nil, errors.New("the provider sent none")
+// modelReports fetches a fresh report of every host that serves the model.
+func modelReports(ctx context.Context, api *sdk.AttestationClient, upstream string) (sdk.FetchedModelAttestations, error) {
+	fetched, err := retryOnce(ctx, func() (sdk.FetchedModelAttestations, error) {
+		return api.FetchModelAttestations(ctx, upstream, sdk.FetchOptions{SigningAlgo: signingAlgo})
+	})
+	if refusedByCatalogue(err) {
+		return fetched, fmt.Errorf("%w: %w", errNoAttestedTEE, err)
 	}
-	if !slices.Contains(trusted().GatewayKeys, signed.SigningKey) {
-		return nil, errors.New("signed by an unknown gateway key: NEAR may have changed it, which needs a new version of this app")
+	if err != nil {
+		return fetched, err
 	}
-	return sdk.VerifyOHTTPKeyConfig(signed, sdk.SigningIdentity{SigningAlgo: signingAlgo, SigningAddress: signed.SigningKey})
+	// The SDK returns an empty list without an error when NEAR sends none.
+	if len(fetched.Attestations) == 0 {
+		return fetched, errNoAttestedTEE
+	}
+	return fetched, nil
 }
 
 // evidenceClient builds the SDK client for evidence and receipts, inside OHTTP

@@ -50,6 +50,8 @@ C-Node ──encrypted──▶ P-Node (any machine) ──same bytes──▶ N
 ```
 
 - The consumer's node encrypts every prompt for the model TEE that it has checked. The P-Node only forwards the bytes and cannot read them, so it needs no TEE of its own.
+- The consumer's node fetches the proof of NEAR's gateway from `cloud-api.near.ai` directly. It trusts whoever holds a valid TLS certificate for that host, if the proof comes from a genuine TEE.
+- The consumer's node compares the machines that serve the model with the ones that NEAR shows it directly. For now the values to compare with come from NEAR itself, so this does not protect against a compromised NEAR gateway: see the [limits](/providers/full/near-backend#limits).
 - Phase 1 and Phase 2 do not run. There is no SecretVM in this path to check.
 - The model signs a receipt for every answer, and the consumer's node checks it.
 - **The consumer needs a release with NEAR support.** Older releases and mobile apps skip these models.

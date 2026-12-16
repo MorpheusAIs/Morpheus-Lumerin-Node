@@ -3,7 +3,6 @@ package proxyapi
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"io"
 	"net/http"
 	"os"
@@ -27,9 +26,9 @@ import (
 // sent as it is, and its receipt is wrong.
 type fakeNear struct{}
 
-func (fakeNear) Prepare(context.Context, string, json.RawMessage, nearrelay.Routes) error { return nil }
+func (fakeNear) Prepare(context.Context, string, nearrelay.Routes) error { return nil }
 
-func (fakeNear) Chat(_ common.Hash, _ string, _ json.RawMessage, r nearrelay.Routes) (*http.Client, func(context.Context) nearrelay.Reply) {
+func (fakeNear) Chat(_ common.Hash, _ string, r nearrelay.Routes) (*http.Client, func(context.Context) nearrelay.Reply) {
 	send := roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		outer, _ := http.NewRequest(http.MethodPost, nearrelay.OHTTPURL, req.Body)
 		return r.InSession.RoundTrip(outer)
@@ -39,12 +38,12 @@ func (fakeNear) Chat(_ common.Hash, _ string, _ json.RawMessage, r nearrelay.Rou
 	}
 }
 
-// newNearHarness is a provider that relays a model to a NEAR that gives one
-// answer to everything: it passes as a report and as a completion.
+// newNearHarness is a provider that relays a model to a NEAR that answers every
+// request with the same completion.
 func newNearHarness(t *testing.T) *videoHarness {
 	h := newVideoHarness(t, videoHarnessOpts{apiType: aiengine.API_TYPE_NEAR_RELAY})
 	h.c.relayClient.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
-		answer := `{"ohttp_attestation":{},"object":"chat.completion","choices":[{"message":{"content":"hi"}}]}`
+		answer := `{"object":"chat.completion","choices":[{"message":{"content":"hi"}}]}`
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(answer))}, nil
 	})
 	return h
@@ -179,9 +178,9 @@ func TestRelayedSessionSendsOnlyRelay(t *testing.T) {
 	}
 }
 
-// Against real NEAR, Intel and NVIDIA, through a provider on this machine. Run it
-// before every release: it fails once NEAR has changed a key or an identity that
-// this version trusts.
+// Against real NEAR, Intel and NVIDIA, through a provider on this machine: the
+// gateway is attested directly, the model through the relay. Run it before every
+// release.
 func TestNearRelayLive(t *testing.T) {
 	if os.Getenv("NEAR_TEE_INTEGRATION_TEST") != "1" {
 		t.Skip("set NEAR_TEE_INTEGRATION_TEST=1, and NEAR_API_KEY for the chat part")
@@ -190,7 +189,7 @@ func TestNearRelayLive(t *testing.T) {
 	h := newVideoHarness(t, videoHarnessOpts{apiType: aiengine.API_TYPE_NEAR_RELAY, modelName: "z-ai/glm-5.3-flash", apiKey: apiKey})
 	url := e2eServe(t, h.c)
 	sender, ss := newTestSender(t, keyPair{priv: h.userPrKey})
-	sender.cnodePnodeTimeout = time.Minute
+	sender.cnodePnodeTimeout = 6 * time.Minute // what a node waits by default; NEAR can be slow
 	sender.SetNearClient(nearai.NewClient(lib.NewTestLogger()))
 	session, err := h.ss.GetSession(h.sessionID.Hex())
 	require.NoError(t, err)
