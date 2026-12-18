@@ -3,7 +3,7 @@ title: "Reselling Venice (Diem) capacity"
 description: "Turn Venice Diem API access into Morpheus provider income: look up models on active.mor.org, craft secrets in MyProvider, bid — without minting duplicate models."
 audience: ["provider-resale"]
 product: ["proxy-router"]
-last_verified: "2026-09-22"
+last_verified: "2026-12-18"
 ---
 
 [Venice](https://venice.ai) subscription tiers (including **Diem**) include API access. If you have spare headroom, you can resell that capacity through Morpheus: your proxy-router forwards inference to Venice, and consumers pay you in MOR via marketplace bids.
@@ -61,7 +61,7 @@ flowchart LR
 
 ## Manual models-config (reference)
 
-If you prefer editing JSON by hand:
+If you prefer editing JSON by hand, `parameters` steers the request your node sends to Venice. Setting `include_venice_system_prompt` to `false` turns off Venice's own system prompt. See [Provider steering](/reference/models-config#provider-steering).
 
 ```json
 {
@@ -74,7 +74,10 @@ If you prefer editing JSON by hand:
       "apiUrl": "https://api.venice.ai/api/v1/chat/completions",
       "apiKey": "<your_venice_api_key>",
       "concurrentSlots": 4,
-      "capacityPolicy": "simple"
+      "capacityPolicy": "simple",
+      "parameters": {
+        "venice_parameters.include_venice_system_prompt": "false"
+      }
     }
   ]
 }
