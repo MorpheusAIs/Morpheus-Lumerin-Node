@@ -453,15 +453,14 @@ func (s *BlockchainService) OpenSession(ctx context.Context, approval, approvalS
 			return common.Hash{}, "", err
 		}
 	}
-	return s.openSessionFunded(ctx, approval, approvalSig, stake, directPayment, source, !fromPool, agentUsername, isTee, "")
+	return s.openSessionFunded(ctx, approval, approvalSig, stake, directPayment, source, !fromPool, agentUsername, isTee, s.proxyService.ApprovalTeeMode(approval))
 }
 
 // openSessionFunded sends an open from source under one wallet lock and one
 // agent hold. auto marks a source the router chose itself: when a pool open
 // finds at send time that the pool can no longer draw the stake, the open is
 // sent again from the wallet with the same approval, which the contract marks
-// used only on success. teeMode is how the provider was verified (see
-// storages.Session), empty if it was not.
+// used only on success. teeMode is how the session is opened (see storages.Session).
 func (s *BlockchainService) openSessionFunded(ctx context.Context, approval, approvalSig []byte, stake *big.Int, directPayment bool, source structs.FundingSource, auto bool, agentUsername string, isTee bool, teeMode string) (common.Hash, structs.FundingSource, error) {
 	unlock, lockErr := lib.GatewayWalletLock(ctx)
 	if lockErr != nil {
@@ -2052,6 +2051,7 @@ func (s *BlockchainService) tryOpenSession(ctx context.Context, bid *structs.Bid
 	}
 
 	relay, teeMode := "", ""
+	recorded := s.proxyService.CanRelay(bid.Provider, bid.ModelAgentId, false)
 	if canRelay {
 		relayed, err := s.proxyService.PrepareRelay(ctx, provider.Endpoint, bid.Provider, bid.ModelAgentId, relayStatusIn(models, bid.ModelAgentId) != "")
 		if err != nil {
@@ -2059,7 +2059,7 @@ func (s *BlockchainService) tryOpenSession(ctx context.Context, bid *structs.Bid
 			return common.Hash{}, "", true, fmt.Errorf("NEAR relay: %w", err)
 		}
 		// Also for a provider that relayed the model before while its tee tag is
-		// now missing or could not be read: what is not relayed is attested.
+		// missing or could not be read: what is not relayed is attested.
 		isTeeSession = true
 		teeMode = sessionrepo.TeeModeSecretVM
 		if relayed {
@@ -2120,6 +2120,11 @@ func (s *BlockchainService) tryOpenSession(ctx context.Context, bid *structs.Bid
 	initRes, err := s.proxyService.InitiateSession(ctx, userAddr, bid.Provider, amountTransferred, bid.Id, provider.Endpoint, relay)
 	if err != nil {
 		return common.Hash{}, "", true, lib.WrapError(ErrInitSession, err)
+	}
+	// Another open may have learned meanwhile that the provider relays the model.
+	// Then this approval can be one for that open, which someone has held back.
+	if relay == "" && !recorded && s.proxyService.CanRelay(bid.Provider, bid.ModelAgentId, false) {
+		return common.Hash{}, "", true, errors.New("NEAR relay: the provider has meanwhile signed that it relays this model, open the session again")
 	}
 
 	// An automatic pool open falls back to the wallet with this approval; it

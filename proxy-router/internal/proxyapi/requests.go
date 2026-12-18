@@ -30,7 +30,7 @@ type InitiateSessionReq struct {
 }
 
 type SessionTeeRes struct {
-	// TeeMode is how the session was opened: near-ohttp, secretvm, or empty when unknown or not a TEE session
+	// TeeMode is how the session was opened: near-ohttp, secretvm, none for one opened with POST /proxy/sessions/initiate in the ordinary way, without a TEE check, or empty when unknown or not a TEE session
 	TeeMode string `json:"teeMode" example:"near-ohttp"`
 	// ServedModel is the NEAR model id of the last reply. Only on a session served through a NEAR relay
 	ServedModel string `json:"servedModel,omitempty" example:"z-ai/glm-5.3-flash"`

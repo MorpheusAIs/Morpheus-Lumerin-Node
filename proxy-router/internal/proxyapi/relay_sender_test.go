@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"math/big"
 	"net/http"
 	"os"
 	"strings"
@@ -12,10 +13,13 @@ import (
 	"time"
 
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/aiengine"
+	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/blockchainapi/structs"
 	gcs "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/chatstorage/genericchatstorage"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/lib"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/nearai"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/nearrelay"
+	msgs "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/proxyapi/morrpcmessage"
+	sessionrepo "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/repositories/session"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/storages"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/sashabaranov/go-openai"
@@ -126,6 +130,86 @@ func TestRelaySelection(t *testing.T) {
 	}
 }
 
+// The second step of an open by hand knows only the approval, so the first one has
+// to note how it got it. Nothing changes for a model that is not relayed. But an
+// approval can be one for a relayed session that someone has held back, so for a
+// model that was relayed before only the provider's signed word counts.
+func TestManualOpen(t *testing.T) {
+	handshake := []string{"network.capabilities", "session.request"}
+	for _, tc := range []struct {
+		name     string
+		apiType  string
+		client   nearrelay.Client
+		before   bool // relayed before
+		heldBack bool // the ordinary request gets an approval that someone held back
+		opened   bool
+		teeMode  string
+		sent     []string
+	}{
+		{"not relayed", aiengine.API_TYPE_OPENAI, fakeNear{}, false, false, true, sessionrepo.TeeModeNone, handshake},
+		{"not relayed any more", aiengine.API_TYPE_OPENAI, fakeNear{}, true, false, true, sessionrepo.TeeModeNone, append(handshake, "network.relay.describe")},
+		{"relayed", aiengine.API_TYPE_NEAR_RELAY, fakeNear{}, false, false, true, nearrelay.Scheme, append(append(handshake, "network.relay.describe"), handshake...)},
+		{"relayed, an approval held back", aiengine.API_TYPE_NEAR_RELAY, fakeNear{}, true, true, true, nearrelay.Scheme, append(append(handshake, "network.relay.describe"), handshake...)},
+		{"relayed, no client", aiengine.API_TYPE_NEAR_RELAY, nil, false, false, false, "", handshake},
+	} {
+		chain := &videoTestChainSessions{bid: &structs.Bid{ModelAgentId: common.HexToHash(videoTestModelID)}}
+		h := newVideoHarness(t, videoHarnessOpts{apiType: tc.apiType, chain: chain})
+		provider, err := lib.PubKeyHexToAddr(h.providerPub.Hex())
+		require.NoError(t, err)
+		chain.bid.Provider = provider
+
+		var sent []string
+		url := serve(t, func(ctx context.Context, msg msgs.RPCMessage, send SendResponse) error {
+			sent = append(sent, msg.Method)
+			if tc.heldBack && msg.Method == "session.request" && !strings.Contains(string(msg.Params), nearrelay.Scheme) {
+				res, err := msgs.NewMorRpc().InitiateSessionResponse(h.providerPub, h.userAddr, common.Hash{1}, h.receiver.privateKeyHex, msg.ID, big.NewInt(1))
+				require.NoError(t, err)
+				return send(res)
+			}
+			return h.c.Handle(ctx, msg, lib.NewTestLogger(), send)
+		})
+		sender, ss := newTestSender(t, keyPair{priv: h.userPrKey})
+		sender.SetSessionService(chain)
+		sender.SetNearClient(tc.client)
+		if tc.before {
+			require.NoError(t, ss.AddRelayRecord(provider.Hex(), h.modelID.Hex()))
+		}
+
+		res, err := sender.InitiateManualSession(context.Background(), h.userAddr, provider, big.NewInt(1), common.Hash{1}, url)
+		require.Equal(t, tc.opened, err == nil, tc.name)
+		require.Equal(t, tc.sent, sent, tc.name)
+		if tc.opened {
+			require.Equal(t, tc.teeMode, sender.ApprovalTeeMode(res.Approval), tc.name)
+		}
+	}
+}
+
+// The contract's openSession takes any approval of the bid, whoever it names. So
+// someone on the way could hand over one that he got for himself, and this node
+// would not see that the provider wants a relayed session.
+func TestApprovalOfAnotherIsRefused(t *testing.T) {
+	consumer, provider, other, bid := newKeyPair(t), newKeyPair(t), newKeyPair(t), common.Hash{1}
+	for _, tc := range []struct {
+		name  string
+		user  common.Address
+		bid   common.Hash
+		taken bool
+	}{
+		{"own", consumer.addr, bid, true},
+		{"another user", other.addr, bid, false},
+		{"another bid", consumer.addr, common.Hash{2}, false},
+	} {
+		url := serve(t, func(_ context.Context, msg msgs.RPCMessage, send SendResponse) error {
+			res, err := msgs.NewMorRpc().InitiateSessionResponse(provider.pub, tc.user, tc.bid, provider.priv, msg.ID, big.NewInt(1))
+			require.NoError(t, err)
+			return send(res)
+		})
+		sender, _ := newTestSender(t, consumer)
+		_, err := sender.InitiateSession(context.Background(), consumer.addr, provider.addr, big.NewInt(1), bid, url, "")
+		require.Equal(t, tc.taken, err == nil, tc.name)
+	}
+}
+
 // A session opened through the relay has no other way out, and a wrong receipt
 // closes that one too, also after a restart.
 func TestRelayedSessionSendsOnlyRelay(t *testing.T) {
@@ -164,9 +248,14 @@ func TestRelayedSessionSendsOnlyRelay(t *testing.T) {
 			_, err := sender.GetAgentTools(ctx, h.sessionID)
 			return err
 		}, ErrRelayChatOnly, nil},
-		{"prompt, mode unknown but relayed before", func() error {
-			require.NoError(t, ss.AddSession(onChain))
+		{"prompt, opened by hand in the ordinary way but relayed before", func() error {
+			ordinary := *onChain
+			ordinary.TeeMode = sessionrepo.TeeModeNone
+			require.NoError(t, ss.AddSession(&ordinary))
 			return ss.AddRelayRecord(onChain.ProviderAddr, onChain.ModelID)
+		}, prompt, ErrProvider, []string{"network.capabilities", "session.prompt"}},
+		{"prompt, mode unknown but relayed before", func() error {
+			return ss.AddSession(onChain)
 		}, prompt, nil, []string{"network.relay.describe", "session.relay"}},
 		{"prompt after its wrong receipt", func() error { return nil }, prompt, ErrReceiptFailed, nil},
 		{"the same after a restart", func() error { return ss.RestoreSession(onChain) }, prompt, ErrReceiptFailed, nil},
@@ -176,6 +265,9 @@ func TestRelayedSessionSendsOnlyRelay(t *testing.T) {
 		require.ErrorIs(t, tc.send(), tc.refused, tc.name)
 		require.Equal(t, tc.sent, sent, tc.name)
 	}
+	tee, err := sender.SessionTee(ctx, h.sessionID)
+	require.NoError(t, err)
+	require.Equal(t, nearrelay.Scheme, tee.TeeMode, "its stored mode is empty")
 }
 
 // Against real NEAR, Intel and NVIDIA, through a provider on this machine: the

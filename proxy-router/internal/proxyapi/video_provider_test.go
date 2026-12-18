@@ -155,8 +155,10 @@ type videoHarnessOpts struct {
 }
 
 // videoTestChainSessions is the receiver's BidGetter that can also read a
-// session from the chain (videoSessionReader).
+// session from the chain (videoSessionReader). A sender's SessionService answers
+// GetBidByID only.
 type videoTestChainSessions struct {
+	SessionService
 	mu      sync.Mutex
 	session *structs.Session
 	bid     *structs.Bid

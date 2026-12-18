@@ -3472,7 +3472,7 @@
                         "BasicAuth": []
                     }
                 ],
-                "description": "sends a handshake to the provider",
+                "description": "sends a handshake to the provider. For a model served through a NEAR relay nothing is verified here. On such a model, send prompts only while GET /proxy/sessions/{id}/tee shows near-ohttp: only then do they go through NEAR, which the node verifies before the first one",
                 "produces": [
                     "application/json"
                 ],
@@ -5684,7 +5684,7 @@
                     "example": "z-ai/glm-5.3-flash"
                 },
                 "teeMode": {
-                    "description": "TeeMode is how the session was opened: near-ohttp, secretvm, or empty when unknown or not a TEE session",
+                    "description": "TeeMode is how the session was opened: near-ohttp, secretvm, none for one opened with POST /proxy/sessions/initiate in the ordinary way, without a TEE check, or empty when unknown or not a TEE session",
                     "type": "string",
                     "example": "near-ohttp"
                 }

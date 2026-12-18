@@ -156,7 +156,7 @@ func (s *ProxyController) Ping(ctx *gin.Context) {
 // InitiateSession godoc
 //
 //	@Summary		Initiate Session with Provider
-//	@Description	sends a handshake to the provider
+//	@Description	sends a handshake to the provider. For a model served through a NEAR relay nothing is verified here. On such a model, send prompts only while GET /proxy/sessions/{id}/tee shows near-ohttp: only then do they go through NEAR, which the node verifies before the first one
 //	@Tags			chat
 //	@Produce		json
 //	@Param			initiateSession	body		proxyapi.InitiateSessionReq	true	"Initiate Session"
@@ -172,7 +172,7 @@ func (s *ProxyController) InitiateSession(ctx *gin.Context) {
 		return
 	}
 
-	res, err := s.service.InitiateSession(ctx, req.User, req.Provider, req.Spend.Unpack(), req.BidID, req.ProviderUrl, "")
+	res, err := s.service.InitiateManualSession(ctx, req.User, req.Provider, req.Spend.Unpack(), req.BidID, req.ProviderUrl)
 	if err != nil {
 		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return

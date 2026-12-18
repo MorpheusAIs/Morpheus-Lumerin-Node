@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/aiengine"
@@ -30,14 +31,19 @@ const (
 	// session.relay.
 	relayAnonymousTimeout = time.Minute
 	relaySessionTimeout   = 30 * time.Minute
+
+	// nearRelayOnly is how a consumer tells ErrNearRelayOnly from other refusals,
+	// so released versions depend on these words.
+	nearRelayOnly = "served only through a NEAR relay"
 )
 
 var (
 	// ErrNearRelayOnly refuses everything a NEAR model must not be used for:
 	// its content would arrive in the clear.
-	ErrNearRelayOnly = errors.New("this model is served only through a NEAR relay: open its session with POST /blockchain/models/{id}/session on a desktop node that supports NEAR")
-	ErrNotNearRelay  = errors.New("this model is not served through a NEAR relay")
-	ErrNoNearRelay   = errors.New("this provider serves no NEAR relay model")
+	ErrNearRelayOnly  = errors.New("this model is " + nearRelayOnly + ": open a new session with a MorpheusUI or proxy-router release that supports NEAR")
+	ErrNotNearRelay   = errors.New("this model is not served through a NEAR relay")
+	ErrNoNearRelay    = errors.New("this provider serves no NEAR relay model")
+	ErrModelNotServed = errors.New("this provider has no such model in its models-config")
 )
 
 // newRelayClient returns the client for every request to NEAR. It follows no
@@ -71,6 +77,18 @@ func (s *ProxyReceiver) nearModels() map[common.Hash]config.ModelConfig {
 func (s *ProxyReceiver) isNearModel(modelID common.Hash) bool {
 	_, ok := s.nearModels()[modelID]
 	return ok
+}
+
+// configuredModel returns the models-config entry of a model.
+func (s *ProxyReceiver) configuredModel(modelID common.Hash) (config.ModelConfig, bool) {
+	if s.modelConfigLoader == nil {
+		return config.ModelConfig{}, false
+	}
+	ids, cfgs := s.modelConfigLoader.GetAll()
+	if i := slices.Index(ids, modelID); i >= 0 {
+		return cfgs[i], true
+	}
+	return config.ModelConfig{}, false
 }
 
 // withRelayMarks marks every NEAR model of models-config in the pong. The real
@@ -111,8 +129,15 @@ func (s *MORRPCController) networkRelayDescribe(_ context.Context, msg m.RPCMess
 		return lib.WrapError(ErrValidation, err)
 	}
 
+	// A signed "no" sends the consumer on in the ordinary way, so it is given only
+	// for a model that this node serves. A node can lose the entry of its NEAR model,
+	// for example when models-config cannot be read.
+	cfg, ok := s.service.configuredModel(req.ModelID)
+	if !ok {
+		return ErrModelNotServed
+	}
 	descriptor := m.RelayDescriptor{Nonce: req.Nonce, ModelID: req.ModelID}
-	if cfg, ok := s.service.nearModels()[req.ModelID]; ok {
+	if cfg.ApiType == aiengine.API_TYPE_NEAR_RELAY {
 		descriptor.Scheme = nearrelay.Scheme
 		descriptor.Upstream = cfg.ModelName
 	}

@@ -45,10 +45,7 @@ export const SECURE_BADGE_TOOLTIP =
 export const SECURE_MODE_INFO =
   "Secure models run inside a Trusted Execution Environment (TEE). There are two kinds, and the chat header shows which one your session uses. SecretVM: your node verifies the provider's software at session open and on every prompt, confirming chat storage is off and prompts can't be logged. NEAR AI: the provider only passes on encrypted data. Your node verifies NEAR AI's TEE, encrypts every prompt for it and checks the signature of every answer. An answer whose signature could not be confirmed is marked unverified. None of this verifies the quality of the answer. Models without this label have no such guarantee.";
 
-// The mode can be missing, for example if the session was opened on another
-// device. Only NEAR AI signs replies, so a reply on record tells it as well.
-export const isNearSession = (tee) =>
-  tee?.teeMode === 'near-ohttp' || Boolean(tee?.lastReply);
+export const isNearSession = (tee) => tee?.teeMode === 'near-ohttp';
 
 export const secureBadgeLabel = (tee) => {
   if (isNearSession(tee)) {

@@ -27,6 +27,7 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 
 // A NEAR model has no path on which this node would read content, whatever the
 // consumer's version, and the model's key goes out only for the session's user.
+// The node signs that it serves a model in the ordinary way only if it does.
 func TestRelayOnlyModel(t *testing.T) {
 	h := newVideoHarness(t, videoHarnessOpts{
 		apiType: aiengine.API_TYPE_NEAR_RELAY,
@@ -58,6 +59,7 @@ func TestRelayOnlyModel(t *testing.T) {
 		sent    []string
 	}{
 		{"session.request without relay", built(h.rpc.InitiateSessionRequest(h.userAddr, h.userAddr, big.NewInt(1), h.modelID, h.userPrKey, "r", false, "")), ErrNearRelayOnly.Error(), nil},
+		{"network.relay.describe of a model it does not serve", built(h.rpc.RelayDescribeRequest("r", lib.HexString{1}, common.Hash{9})), ErrModelNotServed.Error(), nil},
 		{"session.prompt", built(h.rpc.SessionPromptRequest(h.sessionID, secretPrompt, h.providerPub, h.userPrKey, "r", true)), ErrNearRelayOnly.Error(), nil},
 		{"session.relay signed by another", built(h.rpc.SessionRelayRequest(h.sessionID, sealed, newKeyPair(t).priv, "r")), "invalid signature", nil},
 		{"network.relay", built(h.rpc.RelayRequest("r", sealed)), "", []string{nearrelay.OHTTPURL + " "}},

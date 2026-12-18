@@ -22,9 +22,9 @@ type Session struct {
 	DirectPayment    bool
 	IsTee            bool
 
-	// TeeMode is how the session was opened: nearrelay.Scheme or
-	// sessionrepo.TeeModeSecretVM. Empty when it is not a TEE session, or when
-	// this node did not open it or did so in an older version.
+	// TeeMode is how the session was opened: nearrelay.Scheme or one of
+	// sessionrepo.TeeMode*. Empty when it is not a TEE session, or when this node
+	// did not open it or did so in an older version.
 	TeeMode string
 	// ServedModel, LastReplyID and LastReceipt describe the last reply of a
 	// session served through a NEAR relay: the NEAR model id, the completion id

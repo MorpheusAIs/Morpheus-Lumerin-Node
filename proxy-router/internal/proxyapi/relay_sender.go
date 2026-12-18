@@ -2,12 +2,14 @@ package proxyapi
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"strings"
@@ -90,12 +92,6 @@ func (p *ProxyServiceSender) PrepareRelay(ctx context.Context, providerURL strin
 		return false, nil
 	}
 
-	// Written before the provider is asked for a session: from here on only its
-	// signed word takes the model back to the other flow, also after a restart.
-	if err := p.sessionStorage.AddRelayRecord(providerAddr.Hex(), modelID.Hex()); err != nil {
-		return false, lib.WrapError(ErrFailedStore, err)
-	}
-
 	key := relayModel{providerAddr, modelID}
 	if err := p.nearClient.Prepare(ctx, descriptor.Upstream, p.relayRoutes(ctx, providerURL, common.Hash{})); err != nil {
 		p.relayFailures.Store(key, time.Now())
@@ -103,6 +99,64 @@ func (p *ProxyServiceSender) PrepareRelay(ctx context.Context, providerURL strin
 	}
 	p.relayFailures.Delete(key)
 	return true, nil
+}
+
+// InitiateManualSession is InitiateSession for a caller that names no flow and
+// opens the session itself with the approval. It asks for an ordinary session, and
+// for a relayed one if the provider signs that it relays the model. NEAR is not
+// verified here: that happens before the first prompt.
+func (p *ProxyServiceSender) InitiateManualSession(ctx context.Context, user common.Address, provider common.Address, spend *big.Int, bidID common.Hash, providerURL string) (*msgs.SessionRes, error) {
+	relay := ""
+	res, err := p.InitiateSession(ctx, user, provider, spend, bidID, providerURL, relay)
+	refused := err != nil && strings.Contains(err.Error(), nearRelayOnly)
+	if p.nearClient != nil && (err == nil || refused) {
+		// Neither answer settles it: the refusal is not signed, and the approval may
+		// be one for a relayed session that someone on the way has held back.
+		if relay, err = p.relayOfBid(ctx, providerURL, bidID, refused); err != nil {
+			return nil, err
+		}
+		if refused || relay != "" {
+			res, err = p.InitiateSession(ctx, user, provider, spend, bidID, providerURL, relay)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	// The caller comes back with the approval and nothing else.
+	if err := p.sessionStorage.AddApproval(res.Approval, cmp.Or(relay, sessionrepo.TeeModeNone)); err != nil {
+		return nil, fmt.Errorf("failed to note the approval: %w", err)
+	}
+	return res, nil
+}
+
+// relayOfBid returns nearrelay.Scheme if the provider signs that it relays the
+// model of a bid, and empty if it does not. Without a refusal it is asked only
+// about a model that it has relayed before.
+func (p *ProxyServiceSender) relayOfBid(ctx context.Context, providerURL string, bidID common.Hash, refused bool) (string, error) {
+	bid, err := p.sessionService.GetBidByID(ctx, bidID)
+	if err != nil {
+		return "", fmt.Errorf("failed to get the bid: %w", err)
+	}
+	if !refused && !p.hasRelayRecord(bid.Provider, bid.ModelAgentId) {
+		return "", nil
+	}
+	// Asked afresh: the provider may have moved the model since it last answered.
+	p.relayDescriptors.Delete(relayModel{bid.Provider, bid.ModelAgentId})
+	descriptor, err := p.describeRelay(ctx, providerURL, bid.Provider, bid.ModelAgentId)
+	if err != nil {
+		return "", err
+	}
+	return descriptor.Scheme, nil
+}
+
+// ApprovalTeeMode returns the TEE mode of a session that is opened with an
+// approval from InitiateManualSession, and empty for any other approval.
+func (p *ProxyServiceSender) ApprovalTeeMode(approval []byte) string {
+	teeMode, err := p.sessionStorage.GetApproval(approval)
+	if err != nil {
+		p.log.Errorf("%s", err)
+	}
+	return teeMode
 }
 
 // RelayFailedRecently reports whether NEAR could not be verified through the
@@ -135,7 +189,9 @@ func (p *ProxyServiceSender) isRelayed(session *sessionrepo.SessionModel) bool {
 }
 
 // describeRelay returns the provider's signed answer on how it serves the model.
-// Only a relay is remembered, so a signed "no" is always a fresh one.
+// Only a relay is remembered, so a signed "no" is always a fresh one. It is also
+// recorded, for good: from then on only the provider's signed word takes the model
+// back to the other flow, also after a restart.
 func (p *ProxyServiceSender) describeRelay(ctx context.Context, providerURL string, providerAddr common.Address, modelID common.Hash) (*msgs.RelayDescriptor, error) {
 	key := relayModel{providerAddr, modelID}
 	if known, ok := p.relayDescriptors.Load(key); ok {
@@ -188,6 +244,9 @@ func (p *ProxyServiceSender) describeRelay(ctx context.Context, providerURL stri
 		return nil, lib.WrapError(ErrRelayDescribe, errors.New("unknown relay scheme"))
 	}
 	if descriptor.Scheme == nearrelay.Scheme {
+		if err := p.sessionStorage.AddRelayRecord(providerAddr.Hex(), modelID.Hex()); err != nil {
+			return nil, fmt.Errorf("failed to note the relay: %w", err)
+		}
 		p.relayDescriptors.Store(key, rememberedDescriptor{&descriptor, time.Now()})
 	}
 	return &descriptor, nil
@@ -314,6 +373,9 @@ func (p *ProxyServiceSender) SessionTee(ctx context.Context, sessionID common.Ha
 		return nil, ErrSessionNotFound
 	}
 	res := &SessionTeeRes{TeeMode: session.TeeMode(), ServedModel: session.ServedModel()}
+	if p.isRelayed(session) { // also one whose mode is not stored
+		res.TeeMode = nearrelay.Scheme
+	}
 	if id, receipt := session.LastReply(); receipt != "" {
 		if free && receipt == relayReceiptPending {
 			receipt = nearrelay.ReceiptUnverified

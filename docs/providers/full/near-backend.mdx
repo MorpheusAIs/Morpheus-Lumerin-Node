@@ -3,7 +3,7 @@ title: "NEAR AI Cloud relay"
 description: "Serve a TEE chat model from NEAR AI Cloud without a SecretVM: the consumer's node verifies NEAR and encrypts to it, and your P-Node only forwards bytes it cannot read. Setup, what stays visible, limits, and troubleshooting."
 audience: ["provider-full", "provider-resale", "consumer", "developer"]
 product: ["proxy-router"]
-last_verified: "2026-12-16"
+last_verified: "2026-12-17"
 ---
 
 [NEAR AI Cloud](https://docs.near.ai/cloud/private-inference) runs chat models inside TEEs: machines whose hardware keeps the memory closed even to the people who operate them. A provider can offer such a model on Morpheus as a **NEAR relay**:
@@ -35,7 +35,7 @@ The consumer needs a MorpheusUI or proxy-router release that supports NEAR relay
 3. **Every prompt.** The node encrypts it for the checked model machines, and once more for the gateway. Only then does it go to your P-Node.
 4. **Every answer.** After the answer has arrived, the node fetches a receipt and checks that the model's TEE signed exactly the bytes that were sent and received.
 
-Checks 1 and 2 run before a session is opened, so no MOR is locked if they fail. A passed check is reused for one hour and then repeated. A passed check 2 keeps the gateway's encryption key that check 1 gave it for its own hour, so that key can be up to two hours old.
+Checks 1 and 2 run before a session is opened, so no MOR is locked if they fail. The exception is a session [opened by hand](#which-consumers-can-use-it): there they run before its first prompt. A passed check is reused for one hour and then repeated. A passed check 2 keeps the gateway's encryption key that check 1 gave it for its own hour, so that key can be up to two hours old.
 
 If one of the first three steps fails, the request fails. The node never sends the prompt in another way instead. A wrong receipt blocks the session. A missing receipt only marks the reply as unverified.
 
@@ -89,7 +89,7 @@ If one of the first three steps fails, the request fails. The node never sends t
     Your node must reach `cloud-api.near.ai` on port `443`.
   </Step>
   <Step title="Post the bid and check">
-    Post the bid as for [any model](/providers/full/register-onchain). Then look at your node's own report:
+    Post the bid as for [any model](/providers/full/register-onchain). If the model already has a bid of yours from before, delete that bid and post a new one: approvals that your node gave for the old setup stay valid on chain, and a session opened with one of them would not go through the relay. Then look at your node's own report:
 
     ```bash
     curl -s http://localhost:8082/healthcheck | jq '.models'
@@ -134,7 +134,6 @@ None of them sees the messages, roles, tools, request parameters or answers.
 - **Trust rests on whoever holds a valid TLS certificate for `cloud-api.near.ai`, and on NEAR's gateway software.** The node takes the gateway key from the server that answers there, if its proof holds against Intel's certificates and names that server's certificate. The gateway passes on the proofs of the model machines. A compromised gateway could point consumers to a TEE that is not NEAR's.
 - **NEAR itself says which model machines to accept.** In check 2 both the proof and the direct answer come from NEAR's gateway. A provider cannot change the proof anyway, because it is encrypted between the gateway and the consumer's node. So for now the comparison is only a second barrier, and it does not protect against a compromised gateway. MorpheusUI and the proxy-router have no list of NEAR's keys or machines built in, so NEAR can change its keys, key service and system images without a new release. A separate trusted list that does not depend on the gateway may replace the direct answer later.
 - **Some things are not checked.** The node does not check which system image, app and key service the gateway itself has, which version of the app a model machine runs, or which source code it was built from. The proofs show genuine Intel and NVIDIA hardware, but not that it stands in NEAR's data center.
-- **A TEE does not protect against a bug in the software inside it.** On 8 November 2026 an attacker ran code on one NEAR inference server. [NEAR's report](https://near.ai/blog/security-incident-report-sglang-vulnerability) says that requests on that server could have been observed, confidential mode included, and that the hole is fixed. It does not mention the keys that the models sign with. We know of no evidence that such a key leaked, but the consumer's node could not notice it if one had.
 - **All machines of one model share one key.** A receipt shows that a holder of that key produced the answer, not which machine.
 - **Machines that still miss an Intel security update are accepted.** Intel reports them as `OutOfDate` or `TDRelaunchAdvised`.
 - **The provider chooses the NEAR model.** Nothing compares it with the name on chain. The consumer can see [which model answered](/reference/api-endpoints#session-tee-status). The prompt stays inside a NEAR TEE in any case.
@@ -149,8 +148,7 @@ None of them sees the messages, roles, tools, request parameters or answers.
 | The same, on a network that cannot reach `cloud-api.near.ai` directly or that intercepts TLS | Cannot use the model. Its node fetches the proof of NEAR's gateway from NEAR itself |
 | Older MorpheusUI or proxy-router | Skips your bid: your node reports the model to it as `tee_unverified` |
 | Mobile apps, and other apps built on the mobile SDK | Skip your bid in the same way. They have no NEAR support yet |
-| A client that calls `POST /proxy/sessions/initiate` | Refused. Open the session with [`POST /blockchain/models/{id}/session`](/reference/api-endpoints#open-session-by-model-id) instead |
-| The hosted Inference API | Does not offer the model for now. [active.mor.org](/ecosystem/active-status) reads the same report as older consumers, so it lists the model as `tee_unverified`, in the ALL files only |
+| A client that opens sessions by hand in two steps (`POST /proxy/sessions/initiate`, then `POST /blockchain/sessions`), on a node with NEAR relay support | Can use the model. Checks 1 and 2 run only before the first prompt. If they fail, the prompt is refused, but the MOR is already locked: close the session to get the unused part back. Send prompts only while [`GET /proxy/sessions/{id}/tee`](/reference/api-endpoints#session-tee-status) shows `near-ohttp`. Otherwise they do not go through NEAR |
 
 ## Troubleshooting
 
@@ -163,4 +161,4 @@ This table is for providers. Consumers find their errors in [Consumer troublesho
 | `/healthcheck` says `unhealthy` with `httpStatus` `401` or `402` | NEAR refuses your API key, or your NEAR account has no credits |
 | The model is missing in `GET /v1/models/attestation` | Normal. That list holds the backends that your node checks. Consumers check NEAR themselves |
 | Log: `NEAR did not answer` | The connection to `cloud-api.near.ai` failed or took too long |
-| Log: `this model is served only through a NEAR relay` | A consumer without NEAR support tried to use the model. Nothing to fix on your side |
+| Log: `this model is served only through a NEAR relay` | A consumer asked for the model in the ordinary way. Its node has no NEAR support, or it opens the session by hand, and then its node asks again through the relay. Nothing to fix on your side |

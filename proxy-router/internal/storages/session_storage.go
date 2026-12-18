@@ -219,6 +219,28 @@ func (s *SessionStorage) GetSessionsForModel(modelID string) ([]string, error) {
 	return sessionIDs, nil
 }
 
+// AddApproval notes the TEE mode of a session that a caller will open by hand with
+// this provider approval. The note is read once, when that session is opened.
+func (s *SessionStorage) AddApproval(approval []byte, teeMode string) error {
+	return s.db.SetWithTTL(formatApprovalKey(approval), []byte(teeMode), SessionTTL)
+}
+
+// GetApproval returns the noted TEE mode, and empty for an approval without one.
+func (s *SessionStorage) GetApproval(approval []byte) (teeMode string, err error) {
+	mode, err := s.db.Get(formatApprovalKey(approval))
+	if errors.Is(err, badger.ErrKeyNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("error reading a provider approval: %w", err)
+	}
+	return string(mode), nil
+}
+
+func formatApprovalKey(approval []byte) []byte {
+	return []byte(fmt.Sprintf("approval:%x", approval))
+}
+
 // AddRelayRecord notes that the provider once signed that it serves the model
 // through a NEAR relay. The note has no expiry and is never removed.
 func (s *SessionStorage) AddRelayRecord(providerAddr string, modelID string) error {

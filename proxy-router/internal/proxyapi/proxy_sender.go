@@ -474,6 +474,11 @@ func (p *ProxyServiceSender) InitiateSession(ctx context.Context, user common.Ad
 	if !p.validateMsgSignature(typedMsg, signature, typedMsg.PubKey) {
 		return nil, ErrInvalidSig
 	}
+	// abi.encode(bidId, chainId, user, timestamp). The contract's openSession does not
+	// look at the user, so someone on the way could pass on an approval of his own.
+	if a := typedMsg.Approval; len(a) != 128 || common.BytesToHash(a[:32]) != bidID || common.BytesToAddress(a[64:96]) != user {
+		return nil, lib.WrapError(ErrInvalidResponse, fmt.Errorf("the approval is for another user or bid"))
+	}
 
 	err = p.sessionStorage.AddUser(&storages.User{
 		Addr:           provider.Hex(),

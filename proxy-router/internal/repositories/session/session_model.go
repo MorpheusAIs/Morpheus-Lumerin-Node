@@ -6,9 +6,13 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 )
 
-// TeeModeSecretVM is the TEE mode of a session whose provider itself runs in an
-// attested SecretVM. The other mode is nearrelay.Scheme.
-const TeeModeSecretVM = "secretvm"
+// The TEE modes of a session besides nearrelay.Scheme.
+const (
+	// TeeModeSecretVM: the provider itself runs in an attested SecretVM.
+	TeeModeSecretVM = "secretvm"
+	// TeeModeNone: opened by hand in the ordinary way, without a TEE check.
+	TeeModeNone = "none"
+)
 
 type SessionModel struct {
 	id            common.Hash
@@ -99,8 +103,8 @@ func (s *SessionModel) SetIsTee(v bool) {
 	s.isTee = v
 }
 
-// TeeMode is how the session was opened: nearrelay.Scheme, TeeModeSecretVM, or
-// empty when that is unknown or the session is not a TEE one.
+// TeeMode is how the session was opened: nearrelay.Scheme, TeeModeSecretVM,
+// TeeModeNone, or empty when that is unknown or the session is not a TEE one.
 func (s *SessionModel) TeeMode() string {
 	return s.teeMode
 }

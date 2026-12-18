@@ -309,13 +309,13 @@ Everything above is about SecretVM. A [NEAR relay](/providers/full/near-backend)
 
 | Method | Signed | What the P-Node does |
 |---|---|---|
-| `network.relay.describe` | Answer, by the provider's key | Says whether it relays the model in `modelid`. `scheme` is `near-ohttp`, or empty if it does not. `upstream` is the NEAR model id |
+| `network.relay.describe` | Answer, by the provider's key | Says whether it relays the model in `modelid`. `scheme` is `near-ohttp`, or empty if it serves the model in another way. A model that is not in its models-config gets an error instead. `upstream` is the NEAR model id |
 | `network.relay` | No | Posts `body` to `https://cloud-api.near.ai/ohttp` **without** an API key and returns the answer. The consumer fetches the model's proofs this way. Limited to 1 minute |
 | `session.relay` | Request, by the session user's key | Checks the session and the signature, then posts `body` to the same URL **with** the model's API key. It carries chats and receipts, one at a time per session. Limited to 30 minutes |
 
 - `body` is an OHTTP request in base64. The P-Node cannot open it.
 - Both relay methods answer with a row of results on the same connection: first `{"status":200}`, then `{"chunk":"<base64>"}` for every piece as it arrives. With any other status, that one result is the whole answer. The consumer keeps the connection open until then: closing it cancels the request.
-- A node without a `near-relay` model refuses `network.relay`, and answers `describe` with an empty `scheme`.
+- A node without a `near-relay` model refuses `network.relay`, and answers `describe` with an empty `scheme` for the models that it serves.
 - The proof of NEAR's gateway, and the encryption key config that the gateway signs, do not go through the P-Node. The consumer fetches them from `cloud-api.near.ai` directly. It also fetches the model's proofs there, to compare the machines with those from `network.relay`.
 
 Two existing messages have a new field. Both are left out for all other models:

@@ -55,7 +55,7 @@ export type ChatMessage = {
 }
 
 export type SessionTee = {
-  teeMode: 'near-ohttp' | 'secretvm' | ''
+  teeMode: 'near-ohttp' | 'secretvm' | 'none' | ''
   servedModel?: string
   lastReply?: {
     id?: string

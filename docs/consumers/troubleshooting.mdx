@@ -51,7 +51,7 @@ Some `tee` models are [served through NEAR](/consumers/chat#models-served-throug
 | `supports chat completions only` | Audio, embeddings, Decisions, video or agent tools on a NEAR session | Use another model for them |
 | `the verified model did not sign the last reply` | The receipt of the last answer is wrong, so the session is blocked. This stays so after a restart | Do not trust that answer. Close the session and open a new one |
 | `no longer serves this model through a NEAR relay` | The provider changed its setup | Close the session and open a new one |
-| `which this app does not support`, `served only through a NEAR relay`, or `tee_unverified` for a NEAR model | This app or release has no NEAR support. Mobile apps have none yet | Use an up-to-date MorpheusUI or proxy-router. Continue an open session only [on the device that opened it](/consumers/chat#use-the-session-on-one-device) |
+| `which this app does not support`, `served only through a NEAR relay`, or `tee_unverified` for a NEAR model | This app or release has no NEAR support. Mobile apps have none yet | Use an up-to-date MorpheusUI or proxy-router. If yours is up to date, close the session and open a new one. Continue an open session only [on the device that opened it](/consumers/chat#use-the-session-on-one-device) |
 
 A slow open is not an error: the check can take up to 3 minutes for each provider. The log of your node says which check failed.
 

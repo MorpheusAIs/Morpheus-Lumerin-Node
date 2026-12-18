@@ -742,6 +742,9 @@ const Chat = (props: ChatProps) => {
   const modelName = selectedModel?.Name || 'Model';
   const isLocal = chat?.isLocal;
   const isSecure = isSecureModel(selectedModel);
+  // "none": opened by hand, and no TEE was checked.
+  const showSecureBadge =
+    sessionTee?.teeMode !== 'none' && (isSecure || isNearSession(sessionTee));
   const modality = getModelModality(selectedModel);
 
   const providerAddress = isLocal
@@ -2772,7 +2775,7 @@ const Chat = (props: ChatProps) => {
               {modelName.toUpperCase()[0]}
             </Avatar>
             <div style={{ marginLeft: '10px' }}>{modelName}</div>
-            {(isSecure || isNearSession(sessionTee)) && (
+            {showSecureBadge && (
               <span
                 title={SECURE_BADGE_TOOLTIP}
                 style={{
