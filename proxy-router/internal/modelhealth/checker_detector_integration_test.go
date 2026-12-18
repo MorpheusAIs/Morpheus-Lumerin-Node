@@ -148,7 +148,7 @@ func (b *llamaCppBackend) detectionRequests() int {
 }
 
 func (b *llamaCppBackend) adapter() *aiengine.OpenAI {
-	return aiengine.NewOpenAIEngine("qwen3-32b", b.chatURL(), "", 0, lib.NewTestLogger(), nil)
+	return aiengine.NewOpenAIEngine("qwen3-32b", b.chatURL(), "", nil, 0, lib.NewTestLogger(), nil)
 }
 
 // newIntegrationChecker wires the real detector (or none) in front of the

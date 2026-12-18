@@ -13,16 +13,19 @@ import { ethers } from 'hardhat';
 import { getHex, wei } from '@/scripts/utils/utils';
 import {
   deployDelegateRegistry,
+  deployFacetDelegateStaking,
+  deployFacetDelegateStakingFunding,
   deployFacetDelegation,
   deployFacetMarketplace,
   deployFacetModelRegistry,
   deployFacetProviderRegistry,
+  deployFacetProviderPayouts,
   deployFacetSessionRouter,
   deployLumerinDiamond,
   deployMORToken,
 } from '@/test/helpers/deployers';
 import { Reverter } from '@/test/helpers/reverter';
-import { setNextTime } from '@/utils/block-helper';
+import { getCurrentBlockTime, setNextTime } from '@/utils/block-helper';
 
 describe('Marketplace', () => {
   const reverter = new Reverter();
@@ -58,6 +61,9 @@ describe('Marketplace', () => {
       deployFacetSessionRouter(diamond, OWNER),
       deployFacetMarketplace(diamond, token, wei(0.0001), wei(900)),
       deployFacetDelegation(diamond, delegateRegistry),
+      deployFacetProviderPayouts(diamond),
+      deployFacetDelegateStaking(diamond),
+      deployFacetDelegateStakingFunding(diamond),
     ]);
 
     await token.transfer(SECOND, wei(1000));
@@ -141,7 +147,8 @@ describe('Marketplace', () => {
     });
 
     it('should post a model bid', async () => {
-      await setNextTime(300);
+      const startTime = Number(await getCurrentBlockTime()) + 300;
+      await setNextTime(startTime);
       await marketplace.connect(SECOND).postModelBid(SECOND, modelId1, wei(10));
 
       const bidId = await marketplace.getBidId(SECOND, modelId1, 0);
@@ -150,7 +157,7 @@ describe('Marketplace', () => {
       expect(data.modelId).to.eq(modelId1);
       expect(data.pricePerSecond).to.eq(wei(10));
       expect(data.nonce).to.eq(0);
-      expect(data.createdAt).to.eq(300);
+      expect(data.createdAt).to.eq(startTime);
       expect(data.deletedAt).to.eq(0);
 
       expect(await token.balanceOf(marketplace)).to.eq(wei(301));
@@ -166,7 +173,9 @@ describe('Marketplace', () => {
         .connect(SECOND)
         .delegateContract(OWNER, providerRegistry, await providerRegistry.DELEGATION_RULES_MARKETPLACE(), true);
 
-      await setNextTime(300);
+      const startTime = Number(await getCurrentBlockTime()) + 300;
+
+      await setNextTime(startTime);
       await marketplace.connect(OWNER).postModelBid(SECOND, modelId1, wei(10));
 
       const bidId = await marketplace.getBidId(SECOND, modelId1, 0);
@@ -175,7 +184,7 @@ describe('Marketplace', () => {
       expect(data.modelId).to.eq(modelId1);
       expect(data.pricePerSecond).to.eq(wei(10));
       expect(data.nonce).to.eq(0);
-      expect(data.createdAt).to.eq(300);
+      expect(data.createdAt).to.eq(startTime);
       expect(data.deletedAt).to.eq(0);
 
       expect(await token.balanceOf(marketplace)).to.eq(wei(301));
@@ -187,7 +196,8 @@ describe('Marketplace', () => {
       expect(await marketplace.getModelActiveBids(modelId1, 0, 10)).deep.eq([[bidId], 1n]);
     });
     it('should post few model bids', async () => {
-      await setNextTime(300);
+      const startTime = Number(await getCurrentBlockTime()) + 300;
+      await setNextTime(startTime);
       await marketplace.connect(SECOND).postModelBid(SECOND, modelId1, wei(10));
       await marketplace.connect(SECOND).postModelBid(SECOND, modelId2, wei(20));
 
@@ -197,7 +207,7 @@ describe('Marketplace', () => {
       expect(data.modelId).to.eq(modelId1);
       expect(data.pricePerSecond).to.eq(wei(10));
       expect(data.nonce).to.eq(0);
-      expect(data.createdAt).to.eq(300);
+      expect(data.createdAt).to.eq(startTime);
       expect(data.deletedAt).to.eq(0);
 
       const bidId2 = await marketplace.getBidId(SECOND, modelId2, 0);
@@ -206,7 +216,7 @@ describe('Marketplace', () => {
       expect(data.modelId).to.eq(modelId2);
       expect(data.pricePerSecond).to.eq(wei(20));
       expect(data.nonce).to.eq(0);
-      expect(data.createdAt).to.eq(301);
+      expect(data.createdAt).to.eq(startTime + 1);
       expect(data.deletedAt).to.eq(0);
 
       expect(await token.balanceOf(marketplace)).to.eq(wei(302));
@@ -220,13 +230,14 @@ describe('Marketplace', () => {
       expect(await marketplace.getModelActiveBids(modelId2, 0, 10)).deep.eq([[bidId2], 1n]);
     });
     it('should post a new model bid and delete an old bid when an old bid is active', async () => {
-      await setNextTime(300);
+      const startTime = Number(await getCurrentBlockTime()) + 300;
+      await setNextTime(startTime);
       await marketplace.connect(SECOND).postModelBid(SECOND, modelId1, wei(10));
       await marketplace.connect(SECOND).postModelBid(SECOND, modelId1, wei(20));
 
       const bidId1 = await marketplace.getBidId(SECOND, modelId1, 0);
       let data = await marketplace.getBid(bidId1);
-      expect(data.deletedAt).to.eq(301);
+      expect(data.deletedAt).to.eq(startTime + 1);
 
       const bidId2 = await marketplace.getBidId(SECOND, modelId1, 1);
       data = await marketplace.getBid(bidId2);
@@ -234,7 +245,7 @@ describe('Marketplace', () => {
       expect(data.modelId).to.eq(modelId1);
       expect(data.pricePerSecond).to.eq(wei(20));
       expect(data.nonce).to.eq(1);
-      expect(data.createdAt).to.eq(301);
+      expect(data.createdAt).to.eq(startTime + 1);
       expect(data.deletedAt).to.eq(0);
 
       expect(await token.balanceOf(marketplace)).to.eq(wei(302));
@@ -246,7 +257,8 @@ describe('Marketplace', () => {
       expect(await marketplace.getModelActiveBids(modelId1, 0, 10)).deep.eq([[bidId2], 1]);
     });
     it('should post a new model bid and skip the old bid delete', async () => {
-      await setNextTime(300);
+      const startTime = Number(await getCurrentBlockTime()) + 300;
+      await setNextTime(startTime);
       await marketplace.connect(SECOND).postModelBid(SECOND, modelId1, wei(10));
 
       const bidId1 = await marketplace.getBidId(SECOND, modelId1, 0);
@@ -306,18 +318,20 @@ describe('Marketplace', () => {
 
   describe('#deleteModelBid', async () => {
     it('should delete a bid', async () => {
-      await setNextTime(300);
+      const startTime = Number(await getCurrentBlockTime()) + 300;
+      await setNextTime(startTime);
       await marketplace.connect(SECOND).postModelBid(SECOND, modelId1, wei(10));
 
       const bidId1 = await marketplace.getBidId(SECOND, modelId1, 0);
       await marketplace.connect(SECOND).deleteModelBid(bidId1);
 
       const data = await marketplace.getBid(bidId1);
-      expect(data.deletedAt).to.eq(301);
+      expect(data.deletedAt).to.eq(startTime + 1);
       expect(await marketplace.isBidActive(bidId1)).to.eq(false);
     });
     it('should delete a bid from the delegatee address', async () => {
-      await setNextTime(300);
+      const startTime = Number(await getCurrentBlockTime()) + 300;
+      await setNextTime(startTime);
       await marketplace.connect(SECOND).postModelBid(SECOND, modelId1, wei(10));
 
       await delegateRegistry
@@ -328,7 +342,7 @@ describe('Marketplace', () => {
       await marketplace.connect(OWNER).deleteModelBid(bidId1);
 
       const data = await marketplace.getBid(bidId1);
-      expect(data.deletedAt).to.eq(302);
+      expect(data.deletedAt).to.eq(startTime + 2);
       expect(await marketplace.isBidActive(bidId1)).to.eq(false);
     });
     it('should throw error when caller is not an owner', async () => {

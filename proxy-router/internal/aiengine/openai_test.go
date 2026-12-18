@@ -21,7 +21,7 @@ func promptViaMockBackend(t *testing.T, statusCode int, responseBody string) *gc
 	}))
 	defer server.Close()
 
-	engine := NewOpenAIEngine("test-model", server.URL, "", time.Minute, &lib.LoggerMock{}, nil)
+	engine := NewOpenAIEngine("test-model", server.URL, "", nil, time.Minute, &lib.LoggerMock{}, nil)
 
 	var captured *gcs.AiEngineErrorResponse
 	err := engine.Prompt(context.Background(), &gcs.OpenAICompletionRequestExtra{}, func(ctx context.Context, completion gcs.Chunk, errResp *gcs.AiEngineErrorResponse) error {

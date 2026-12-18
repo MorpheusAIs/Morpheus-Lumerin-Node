@@ -236,7 +236,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           IMAGE_NAME="ghcr.io/morpheusais/morpheus-lumerin-node"
-          VMAJ_NEW=7
+          VMAJ_NEW=8
           VMIN_NEW=0
           VPAT_NEW=0
           set +o pipefail
@@ -3162,7 +3162,27 @@ jobs:
       - UI-Windows-avx2-x64
 
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
+      - name: Check release actor role
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          # Publishing a release needs the maintain or admin role on this repository.
+          for user in "$ACTOR" "$TRIGGERING_ACTOR"; do
+            role=$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${user}/permission" --jq '.role_name') || role=""
+            case "$role" in
+              admin|maintain) ;;
+              *)
+                echo "::error::Publishing a release needs the maintain or admin role; ${user} has '${role:-none}'."
+                exit 1
+                ;;
+            esac
+          done
+
       - name: Clone
         id: checkout
         uses: actions/checkout@v6
@@ -3409,8 +3429,11 @@ jobs:
           
           echo "📦 Creating release $TAG..."
           
-          # Create release with notes and upload all artifacts
+          # Create release with notes and upload all artifacts. --target puts a
+          # new tag on the commit this run built; without it the tag lands on
+          # the default branch (main), so a -test tag would name main's code.
           gh release create "$TAG" \
+            --target "$GITHUB_SHA" \
             --title "$TITLE" \
             --notes-file release_notes.md \
             $PRERELEASE_FLAG \

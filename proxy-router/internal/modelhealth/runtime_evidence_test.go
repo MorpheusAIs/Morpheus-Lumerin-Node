@@ -132,7 +132,7 @@ func (b *chatBackend) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (b *chatBackend) adapter() aiengine.AIEngineStream {
-	return aiengine.NewOpenAIEngine("configured-name", b.server.URL+chatPath, "", time.Minute, &lib.LoggerMock{}, nil)
+	return aiengine.NewOpenAIEngine("configured-name", b.server.URL+chatPath, "", nil, time.Minute, &lib.LoggerMock{}, nil)
 }
 
 const chatPath = "/v1/chat/completions"
