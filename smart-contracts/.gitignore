@@ -20,3 +20,7 @@ node_modules
 
 # editor files
 .vscode
+
+# Stage 1 cut tooling outputs
+/stage1-facets.json
+/stage1-cut.json

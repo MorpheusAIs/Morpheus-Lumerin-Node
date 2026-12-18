@@ -205,19 +205,20 @@ func (s *BlockchainService) OpenSessionByModelIdRejectExisting(
 	modelID common.Hash,
 	duration *big.Int,
 	directPayment bool,
+	fromPool bool,
 	isFailoverEnabled bool,
 	omitProvider common.Address,
 	agentUsername string,
-) (common.Hash, error) {
+) (common.Hash, structs.FundingSource, error) {
 	user, err := s.GetMyAddress(ctx)
 	if err != nil {
-		return common.Hash{}, fmt.Errorf("get wallet address for existing-session check: %w", err)
+		return common.Hash{}, "", fmt.Errorf("get wallet address for existing-session check: %w", err)
 	}
 
 	unlock := s.sessionOpenLocks.lock(user.Hex() + ":" + modelID.Hex())
 	defer unlock()
 	if err := ctx.Err(); err != nil {
-		return common.Hash{}, err
+		return common.Hash{}, "", err
 	}
 
 	return s.openSessionByModelID(
@@ -225,6 +226,7 @@ func (s *BlockchainService) OpenSessionByModelIdRejectExisting(
 		modelID,
 		duration,
 		directPayment,
+		fromPool,
 		isFailoverEnabled,
 		omitProvider,
 		agentUsername,
@@ -262,23 +264,24 @@ func (s *BlockchainService) OpenSessionByBidIdRejectExisting(
 	bidID common.Hash,
 	duration *big.Int,
 	directPayment bool,
+	fromPool bool,
 	agentUsername string,
-) (common.Hash, error) {
+) (common.Hash, structs.FundingSource, error) {
 	user, err := s.GetMyAddress(ctx)
 	if err != nil {
-		return common.Hash{}, fmt.Errorf("get wallet address for existing-session check: %w", err)
+		return common.Hash{}, "", fmt.Errorf("get wallet address for existing-session check: %w", err)
 	}
 
 	bid, err := s.GetBidByID(ctx, bidID)
 	if err != nil {
-		return common.Hash{}, fmt.Errorf("read bid for existing-session check: %w", err)
+		return common.Hash{}, "", fmt.Errorf("read bid for existing-session check: %w", err)
 	}
 	modelID := bid.ModelAgentId
 
 	unlock := s.sessionOpenLocks.lock(user.Hex() + ":" + modelID.Hex())
 	defer unlock()
 	if err := ctx.Err(); err != nil {
-		return common.Hash{}, err
+		return common.Hash{}, "", err
 	}
 
 	return s.openSessionByBid(
@@ -286,6 +289,7 @@ func (s *BlockchainService) OpenSessionByBidIdRejectExisting(
 		bidID,
 		duration,
 		directPayment,
+		fromPool,
 		agentUsername,
 		func(ctx context.Context, openingUser common.Address, openingModel common.Hash) error {
 			if openingUser != user {

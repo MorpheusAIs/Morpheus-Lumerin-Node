@@ -13,7 +13,7 @@ import (
 func ApiAdapterFactory(apiType string, modelName string, url string, apikey string, parameters ModelParameters, llmTimeout time.Duration, log lib.ILogger, httpClient *http.Client) (AIEngineStream, bool) {
 	switch apiType {
 	case API_TYPE_OPENAI:
-		return NewOpenAIEngine(modelName, url, apikey, llmTimeout, log, httpClient), true
+		return NewOpenAIEngine(modelName, url, apikey, parameters, llmTimeout, log, httpClient), true
 	case API_TYPE_PRODIA_SD:
 		return NewProdiaSDEngine(modelName, url, apikey, log), true
 	case API_TYPE_PRODIA_SDXL:
