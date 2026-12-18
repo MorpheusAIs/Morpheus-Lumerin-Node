@@ -51,8 +51,8 @@
             "minLength": 1
           },
           "parameters": {
-            "title": "Configuration parameters for model",
-            "description": "Optional parameters that can be passed to model",
+            "title": "Provider steering parameters",
+            "description": "Provider steering defaults merged into the upstream request. For apiType openai: top-level chat-completions field names or dotted paths into a nested object (venice_parameters.include_venice_system_prompt). Valid JSON values are sent as JSON, anything else as a string. The configured value replaces the same key from the consumer. model, messages, and stream are never replaced. Image adapters use this for settings such as cfg_scale and steps.",
             "type": "object",
             "additionalProperties": { "type": "string" }
           },

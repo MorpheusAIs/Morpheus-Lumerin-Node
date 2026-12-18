@@ -3,11 +3,11 @@ title: "Model setup (backend LLM)"
 description: "Stand up the actual AI model that your provider proxy-router will route prompts to."
 audience: ["provider-full", "developer"]
 product: ["proxy-router"]
-last_verified: "v7.7.0"
+last_verified: "2026-12-18"
 source: "docs/01-model-setup.md"
 ---
 
-The Morpheus proxy-router does **not** run inference itself. It forwards prompts to whatever OpenAI-compatible HTTP endpoint you point it at via [`models-config.json`](/reference/models-config). That endpoint is your "backend LLM" or "model server."
+The Morpheus proxy-router does **not** run inference itself. It forwards prompts to whatever OpenAI-compatible HTTP endpoint you point it at via [`models-config.json`](/reference/models-config). That endpoint is your "backend LLM" or "model server." On an `openai` backend, optional `parameters` in that file steer the upstream chat request. See [Provider steering](/reference/models-config#provider-steering).
 
 <Note>
 This page is intentionally short. Picking, sizing, and operating an inference engine is its own discipline; we link to the canonical references rather than maintaining our own.
