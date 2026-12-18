@@ -3,7 +3,7 @@ title: "models-config.json"
 description: "How the proxy-router maps on-chain model IDs to backend HTTP endpoints: the apiType transport adapter, the optional apiStack backend preset (OpenAI, vLLM, SGLang, llama.cpp, Ollama, Venice, OpenRouter, LiteLLM, Anthropic, Gemini) that declares the advertised API, the declared capabilities override, the Prodia / Hyperbolic image adapters, and the BytePlus ModelArk / Renderful video job adapters; when apiStack is omitted the backend API and the model's capabilities are detected at runtime (service-endpoint probes, never inference requests, one hop through LiteLLM), with every capability carrying its evidence."
 audience: ["provider-full", "provider-resale", "developer"]
 product: ["proxy-router"]
-last_verified: "2026-10-20"
+last_verified: "2026-12-18"
 source: "docs/models-config.json.md"
 ---
 
@@ -23,13 +23,40 @@ source: "docs/models-config.json.md"
 | `capabilities` | optional | Facts about the model as served that you state instead of letting detection find them: `context`, `maxOutput`, `modalities`, `tools`, `structured`, `webSearch`, `embeddings`. Each declared field wins over every other source and is published with evidence `declared`; see [Declared capabilities](#declared-capabilities) |
 | `concurrentSlots` | optional | Distinct concurrent chats your backend can handle for **this** model |
 | `capacityPolicy` | optional | `idle_timeout` or `simple` |
-| `parameters` | optional | Extra parameters merged into the backend request. For `openai` the keys are chat-completions fields: a top-level name (`top_k`) or a dotted path into a nested object (`venice_parameters.include_venice_system_prompt`). A value that is valid JSON is sent as that JSON value, anything else as a JSON string. `model`, `messages` and `stream` are never replaced. Also carries adapter-specific parameters such as SD `cfg_scale`, `steps`. |
+| `parameters` | optional | Provider steering defaults merged into the upstream request. For `openai` chat, see [Provider steering](#provider-steering). Image adapters use this for settings such as SD `cfg_scale` and `steps`. |
 
 <Note>
 **`concurrentSlots` is per-model, not global.** The proxy-router will accept up to `sum(concurrentSlots)` across all configured models concurrently. There is no built-in global cap. If your hardware can serve only one of N models at a time, configure all N in `models-config.json` but **only post a bid for the one currently active**, and rotate the bid when you want to switch. Prefer bidding on existing marketplace `modelId`s rather than minting duplicates — see [Register on chain](/providers/full/register-onchain). See also [Pausing or temporarily disabling a model offering](/providers/full/register-onchain#pausing-or-temporarily-disabling-a-model-offering).
 </Note>
 
 For the canonical per-`apiType` schema, see the JSON schema file linked above.
+
+## Provider steering
+
+`parameters` is how you steer the request your node sends to its own backend. The values are yours. Consumers do not set them, and they are not part of the session between the consumer and your node.
+
+On `apiType: openai` the map is merged into every chat-completions body:
+
+- A plain key is a top-level field. `"top_k": "40"` is sent as the number `40`.
+- A dotted key fills in one nested field. `"venice_parameters.include_venice_system_prompt": "false"` is sent as `"venice_parameters": {"include_venice_system_prompt": false}`.
+- A value that is valid JSON is sent as that JSON value. Anything else is sent as a string.
+- Your value wins on any key you set. A dotted path replaces only that leaf, so the rest of an object the consumer sent stays.
+- `model`, `messages`, and `stream` are never taken from this map. `model` stays the `modelName` you configured.
+
+```json
+"parameters": {
+  "top_k": "40",
+  "venice_parameters.include_venice_system_prompt": "false"
+}
+```
+
+Use a dotted key for a nested field. Setting the parent object and a dotted key under it in the same map is unordered, so use one form.
+
+This applies to chat completions. Embeddings, audio, speech, and the Claude, decisions, and video adapters ignore `parameters`. The Hyperbolic image adapter still reads it for its own settings, such as `cfg_scale` and `steps`.
+
+Leave the map out unless you mean to send those keys. A backend that rejects unknown fields fails the consumer's request. An empty map leaves the body unchanged. [`POST /config/models/reload`](#reload-without-a-restart) picks the change up without cutting open sessions.
+
+This field is separate from the `api.parameters` list in a model's advertised API. That list is what the backend says it accepts. `parameters` here is what your node adds.
 
 ## API presets
 
@@ -50,7 +77,7 @@ For the canonical per-`apiType` schema, see the JSON schema file linked above.
 
 **`modelFamily` (optional):** families with reasoning bindings are `qwen3` and `qwen3.5` (`enable_thinking` chat-template kwarg), `qwq`, `deepseek-r1` and `phi-4-reasoning` (always-on), `deepseek-v3.1` and `granite` (`thinking` kwarg), `gpt-oss` (`reasoning_effort` kwarg), `glm` and `hunyuan` (`enable_thinking`), `seed-oss` (`thinking_budget` kwarg; `0` disables), `nemotron` (Nemotron 3: `enable_thinking` kwarg; Nemotron Nano v2 and Llama-3.3-Nemotron v1.5: `/no_think` in the system prompt; other Llama-Nemotron: `detailed thinking on|off` in the system prompt), `cogito` (Cogito v2: `enable_thinking` kwarg, or the documented system prompt), `hermes` (Hermes 4 only: `thinking` kwarg; Hermes 2/3 none), `mimo` (MiMo-V2 only: `enable_thinking`; MiMo-VL and MiMo-7B none), `olmo` (Olmo 3 Think always-on; Olmo 3 Instruct none), `claude`, `o-series`, `gemini`, `gemma` (Gemma 4 members only; Gemma 3 and older, including MedGemma 4B, get none), `kimi` (Kimi K2.5 / K2.6 hybrid via the `thinking` chat-template kwarg; K2.7-Code and K3 always-on; K2 Instruct none), `minimax` (MiniMax-M2 and every M2.x always-on; MiniMax-M3 hybrid via the `thinking_mode` chat-template kwarg — `enabled` / `disabled` / `adaptive`, adaptive when unset; MiniMax-Text-01 and MiniMax-M1 none — M1's thinking toggle is undocumented), `exaone` (EXAONE 4.x hybrid via `enable_thinking`; EXAONE Deep always-on; EXAONE 3.5 and older none). Where a family has members with different behaviour the member is detected from the model id the backend reports — the weights vLLM loaded (its `root`: a hub id such as `Qwen/Qwen3-32B`, or a local directory that names a known family and says more than the served name), SGLang's model path, TGI's model id, the LiteLLM upstream id — or from `modelName` when it reports none (Gemma 4, K2.5 / K2.6 / K2.7-Code / K3, M2.x / M3, EXAONE 4.x / Deep, Hermes 4, MiMo-V2, Olmo 3 Think, Nemotron 3 / Nano v2 / v1.5 tokens), so `modelFamily` alone does not select those bindings: a renamed endpoint needs the member token in one of those names. Names match regardless of separators: `.`, `_`, `@` and spaces count as `-`, so `Kimi-K2.7-Code`, `kimi-k2-7-code` and `Kimi K2.7 Code` are the same member, and Vertex AI's `claude-sonnet-4-5@20250929` reads as Claude 4.5; Venice's inline `:key=value` request parameters (`…:strip_thinking_response=true`) are ignored. Version tokens (K2.5, K2.6, EXAONE 4, Qwen3.5 as `qwen3.5` or `qwen35`, Nemotron 3, Hermes 4, MiMo-V2) must not run on into another digit: `k2-50b` is not K2.5, `exaone-40b` not EXAONE 4, `qwen3-56b` is Qwen3. A `thinking` token in the name (but not `non-thinking` or `no-thinking`) marks a reasoning model, not an always-on one: a detected gateway counts it as reasoning evidence. When the model id the backend serves (or, if it reports none, `modelName`) is such a checkpoint, the family's on/off toggle from the chat template or the system prompt is not assumed, because a `…-Thinking` release may force its reasoning and ignore the switch silently; API params, effort levels and budgets still apply, and on Ollama the effort enum omits `none` (its off switch). Whether such a model can stop is left to the backend's own knobs. A `…-thinking` label on an endpoint serving a hybrid keeps the hybrid's toggle. `magistral` and `arcee` are recognised but unbound (Magistral reasons through a recommended system prompt the card does not bake into the template; Trinity-Large-Preview has no reasoning mode). Any other value (or an inferred label such as `llama`, `mistral`, `phi`) is accepted and reported as the `api` block's `modelFamily` without reasoning bindings. When omitted, the family is inferred from `modelName`. Every rule cites its model card or vendor doc in [`family.go`](https://github.com/MorpheusAIs/Morpheus-Lumerin-Node/blob/main/proxy-router/internal/apispec/family.go).
 
-**`parameters` vocabulary:** the `api.parameters` list in a preset's declared spec uses the stack's own request vocabulary — OpenAI chat-completions names for every stack except `anthropic`, which uses Anthropic Messages names (an upper bound: server-side flags are invisible). A detected block reached through LiteLLM narrows it to what LiteLLM forwards for the model (see [Detection](#detection)). Capability facts never go into `parameters`; they have their own [`capabilities` block](#the-capabilities-block).
+**`parameters` vocabulary:** this is the `api.parameters` list a stack advertises, which is separate from the [`parameters`](#provider-steering) field you set above. The list uses the stack's own request vocabulary — OpenAI chat-completions names for every stack except `anthropic`, which uses Anthropic Messages names (an upper bound: server-side flags are invisible). A detected block reached through LiteLLM narrows it to what LiteLLM forwards for the model (see [Detection](#detection)). Capability facts never go into `parameters`; they have their own [`capabilities` block](#the-capabilities-block).
 
 **`anthropic` preset transport:** `apiStack: anthropic` requires `apiType: claudeai` (Anthropic Messages transport); the request's `max_tokens` is forwarded (default 1024 when omitted) and `thinking.budget_tokens` must stay below it.
 
