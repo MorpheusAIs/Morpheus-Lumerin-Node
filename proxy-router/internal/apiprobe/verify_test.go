@@ -60,7 +60,7 @@ func (b *scriptedBackend) recorded() []recorded {
 func (b *scriptedBackend) verifier(stack string) *Verifier {
 	chatURL := b.server.URL + "/v1/chat/completions"
 	return &Verifier{
-		Adapter:   aiengine.NewOpenAIEngine("qwen3-8b", chatURL, "sk-test", time.Minute, &lib.LoggerMock{}, nil),
+		Adapter:   aiengine.NewOpenAIEngine("qwen3-8b", chatURL, "sk-test", nil, time.Minute, &lib.LoggerMock{}, nil),
 		Stack:     stack,
 		ModelName: "qwen3-8b",
 		ApiURL:    chatURL,
