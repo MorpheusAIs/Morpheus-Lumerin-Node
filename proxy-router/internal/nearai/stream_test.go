@@ -5,7 +5,7 @@ import (
 	"io"
 	"testing"
 
-	sdk "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/nearsdk"
+	sdk "github.com/nearai/inference-sdk/go"
 )
 
 // NEAR reports usage on every chunk, and both nodes take the first chunk with

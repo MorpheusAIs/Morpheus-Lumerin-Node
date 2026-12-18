@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/attestation"
-	sdk "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/nearsdk"
+	sdk "github.com/nearai/inference-sdk/go"
 )
 
 // dstackEvent is the type dstack gives every event it writes to RTMR3.

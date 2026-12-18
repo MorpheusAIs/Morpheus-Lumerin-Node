@@ -19,7 +19,7 @@ import (
 
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/lib"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/nearrelay"
-	sdk "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/nearsdk"
+	sdk "github.com/nearai/inference-sdk/go"
 )
 
 const testUpstreamModel = "z-ai/glm-5.3-flash"

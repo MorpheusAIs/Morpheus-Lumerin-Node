@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/nearrelay"
-	sdk "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/nearsdk"
+	sdk "github.com/nearai/inference-sdk/go"
 )
 
 // signReceipt is the receipt a model with key would sign over the exchange.

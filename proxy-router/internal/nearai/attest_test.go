@@ -11,7 +11,7 @@ import (
 	"slices"
 	"testing"
 
-	sdk "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/nearsdk"
+	sdk "github.com/nearai/inference-sdk/go"
 )
 
 // The consumer takes NEAR's gateway key from a report that it fetched itself.

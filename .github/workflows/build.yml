@@ -3230,7 +3230,7 @@ jobs:
           cat << 'RELEASE_NOTES' > release_notes.md
           ## 📦 Download by Platform
           
-          Choose the appropriate download for your operating system and use case:
+          Choose the appropriate download for your operating system and use case. Mac files need macOS 13 (Ventura) or later.
           
           ### 🖥️ Desktop Application (Full GUI)
           *Recommended for most users - includes wallet, chat interface, and built-in proxy router*
@@ -3385,6 +3385,8 @@ jobs:
           — **node operators do not need to update**; only the desktop app changed.
 
           ### Download
+
+          Mac files need macOS 13 (Ventura) or later.
 
           | Platform | Download |
           |----------|----------|

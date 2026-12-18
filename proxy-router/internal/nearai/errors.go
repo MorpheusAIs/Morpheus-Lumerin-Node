@@ -7,7 +7,7 @@ import (
 	"io"
 	"net"
 
-	sdk "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/nearsdk"
+	sdk "github.com/nearai/inference-sdk/go"
 )
 
 // stepError names the verification step that failed. An SDK error prints its
