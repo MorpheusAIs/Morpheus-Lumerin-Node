@@ -3,7 +3,7 @@ title: "Consumer troubleshooting"
 description: "The most common consumer-side problems and their fixes."
 audience: ["consumer"]
 product: ["proxy-router", "ui-desktop"]
-last_verified: "2026-09-25"
+last_verified: "2026-12-20"
 ---
 
 This page focuses on consumer-side symptoms. For provider-side or deeper proxy-router operational issues, see the full [Reference: troubleshooting](/reference/troubleshooting).
@@ -29,6 +29,32 @@ You probably recovered at the wrong **account index**. A mnemonic import default
     -H 'Authorization: Basic <base64(user:pass)>' -d '{}'
   ```
 - Try a different model from a different provider.
+
+## NEAR session does not open, or a prompt is refused
+
+Some `tee` models are [served through NEAR](/consumers/chat#models-served-through-near). Your node checks NEAR itself and stops when something does not fit. It never sends the prompt in a less protected way instead. When no provider works, the error lists the reason for each one.
+
+| The error contains | What it means | What to do |
+|--------------------|---------------|------------|
+| `must reach cloud-api.near.ai directly` | Your node fetches some of the proofs from NEAR itself, not through the provider, and could not connect to it | Allow outbound HTTPS to `cloud-api.near.ai`, without TLS inspection. Another provider does not help |
+| `may intercept TLS` | Something on your network, such as a proxy, firewall or antivirus that inspects TLS, replaced NEAR's certificate. Your node accepts the gateway only on the connection whose certificate its proof names | Exempt `cloud-api.near.ai` from TLS inspection, or use another network |
+| `this network must reach nras.attestation.nvidia.com` | NVIDIA must confirm the graphics cards. Its attestation service refused your network, or your node could not reach it | Use a network or VPN exit that reaches `nras.attestation.nvidia.com`. Another provider does not help |
+| `quote.collateral_unavailable` | Your node cannot reach Intel's service, which it needs for the check | Allow outbound access to `api.trustedservices.intel.com` and `certificates.trustedservices.intel.com` |
+| Any other `gateway report`, `gateway attestation` or `gateway key config` error | NEAR's gateway answered with an error, or its proof did not pass the check. Every NEAR model goes through it | Try again later. Another provider does not help |
+| `model identity` or `trusted hosts` | A machine that serves the model is set up differently from the ones that NEAR shows your node directly, or its proof does not say clearly how it is set up. This can happen while NEAR changes its machines | Try again in a few minutes. If the error stays, use another model. Another provider of the same NEAR model does not help |
+| `NEAR serves no attested TEE for this model` | The provider set a NEAR model that does not run in NEAR's TEEs, or NEAR does not serve it right now | Use another provider or model |
+| HTTP `400` from NEAR on every prompt, while sessions open normally | Your computer's clock is probably off by more than 5 minutes | Turn on automatic time |
+| `must be a "data:" URL` | The message holds a web link to an image, audio or video | Put the file into the request as a `data:` URL |
+| `only tools of type "function" are supported` | `tools` holds a tool that NEAR would run itself | Remove that tool |
+| `(status 429)` | NEAR is busy. It lets only a few nodes check it at the same time | Try again in a moment |
+| `(status 413)` | The request is too large. The limit is about 15 MiB, attachments included | Send less in one request |
+| `supports chat completions only` | Audio, embeddings, Decisions, video or agent tools on a NEAR session | Use another model for them |
+| `the verified model did not sign the last reply` | The receipt of the last answer is wrong, so the session is blocked. This stays so after a restart | Do not trust that answer. Close the session and open a new one |
+| `no longer serves this model through a NEAR relay` | The provider changed its setup | Close the session and open a new one |
+| `which this app does not support` or `served only through a NEAR relay`, or `TEE attestation failed` for a model served through NEAR | This app or release has no NEAR support. Mobile apps have none yet. A release without it checks the provider as a SecretVM, which a NEAR relay provider need not be | Use an up-to-date MorpheusUI or proxy-router. If yours is up to date, close the session and open a new one. Continue an open session only [on the device that opened it](/consumers/chat#use-the-session-on-one-device) |
+| `tee_unverified` for a NEAR model | The provider reports that NEAR does not run this model in its own TEE. In a mobile app it can also mean that the app has no NEAR support yet. It can also follow a change of the model's `tee` tag on chain in the last 10 minutes | Use another provider or model, or try again in 10 minutes |
+
+A slow open is not an error: the check can take up to 3 minutes for each provider. The log of your node says which check failed.
 
 ## Video job refused, `cancelled`, or its link stops working
 

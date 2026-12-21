@@ -15,11 +15,11 @@ type ModelTagsProvider interface {
 }
 
 type SessionRepositoryCached struct {
-	storage      *storages.SessionStorage
-	reg          *registries.SessionRouter
-	mkt          *registries.Marketplace
-	modelTags    ModelTagsProvider
-	log          lib.ILogger
+	storage   *storages.SessionStorage
+	reg       *registries.SessionRouter
+	mkt       *registries.Marketplace
+	modelTags ModelTagsProvider
+	log       lib.ILogger
 }
 
 func NewSessionRepositoryCached(storage *storages.SessionStorage, reg *registries.SessionRouter, mkt *registries.Marketplace, log lib.ILogger) *SessionRepositoryCached {
@@ -53,7 +53,8 @@ func (r *SessionRepositoryCached) GetSession(ctx context.Context, id common.Hash
 	}
 	r.log.Debugf("Session found in blockchain id: %s, endsAt: %v", session.id.Hex(), session.endsAt)
 
-	err = r.saveSessionToCache(session)
+	// Another caller may have stored the session meanwhile, with its TEE mode.
+	err = r.storage.RestoreSession(toStored(session))
 	if err != nil {
 		r.log.Debugf("Error saving session to cache: %v", err)
 		return nil, err
@@ -116,7 +117,7 @@ func (r *SessionRepositoryCached) getSessionFromBlockchain(ctx context.Context, 
 		failoverEnabled:  false,
 		directPayment:    session.IsDirectPaymentFromUser,
 		agentUsername:    "admin",
-		isTee:           isTee,
+		isTee:            isTee,
 	}, nil
 }
 
@@ -142,12 +143,20 @@ func (r *SessionRepositoryCached) getSessionFromCache(id common.Hash) (*SessionM
 		outputTokens:     ses.OutputTokens,
 		failoverEnabled:  ses.FailoverEnabled,
 		agentUsername:    ses.AgentUsername,
-		isTee:           ses.IsTee,
+		isTee:            ses.IsTee,
+		teeMode:          ses.TeeMode,
+		servedModel:      ses.ServedModel,
+		lastReplyID:      ses.LastReplyID,
+		lastReceipt:      ses.LastReceipt,
 	}, nil
 }
 
 func (r *SessionRepositoryCached) saveSessionToCache(ses *SessionModel) error {
-	return r.storage.AddSession(&storages.Session{
+	return r.storage.AddSession(toStored(ses))
+}
+
+func toStored(ses *SessionModel) *storages.Session {
+	return &storages.Session{
 		Id:               ses.id.Hex(),
 		UserAddr:         ses.userAddr.Hex(),
 		ProviderAddr:     ses.providerAddr.Hex(),
@@ -160,6 +169,10 @@ func (r *SessionRepositoryCached) saveSessionToCache(ses *SessionModel) error {
 		FailoverEnabled:  ses.failoverEnabled,
 		DirectPayment:    ses.directPayment,
 		AgentUsername:    ses.agentUsername,
-		IsTee:           ses.isTee,
-	})
+		IsTee:            ses.isTee,
+		TeeMode:          ses.teeMode,
+		ServedModel:      ses.servedModel,
+		LastReplyID:      ses.lastReplyID,
+		LastReceipt:      ses.lastReceipt,
+	}
 }

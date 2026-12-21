@@ -38,6 +38,7 @@ const listeners = {
   'get-session-duration-bounds': handlers.getSessionDurationBounds,
   'estimate-open-session': handlers.estimateOpenSession,
   'get-bid-info': handlers.getBidInfo,
+  'get-session-tee': handlers.getSessionTee,
   'close-session': handlers.closeSession,
   'open-session': handlers.openSession,
   'get-sessions-by-provider': handlers.getSessionsByProvider,

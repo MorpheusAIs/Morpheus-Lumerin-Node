@@ -90,7 +90,7 @@ After edits, call `POST /config/models/reload` to pick up the change without cut
 - **Track Venice usage** — set Venice account limits/alerts so a session can't blow your budget.
 - **Throttle `concurrentSlots`** — start conservatively. Going too high causes upstream 429s.
 - **Failover**: multiple upstream accounts → multiple proxy-routers and separate bids.
-- **Avoid the `tee` tag** — you cannot prove anything about Venice's runtime. Only use `tee` when you control the backend on a SecretVM-style TEE.
+- **Avoid the `tee` tag** — you cannot prove anything about Venice's runtime. Only use `tee` when you control the backend on a SecretVM-style TEE, or for a [NEAR AI Cloud relay](/providers/full/near-backend), which needs no SecretVM.
 
 ## Related
 

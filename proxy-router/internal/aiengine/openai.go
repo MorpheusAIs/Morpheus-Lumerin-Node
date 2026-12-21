@@ -16,10 +16,20 @@ import (
 	c "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal"
 	gcs "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/chatstorage/genericchatstorage"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/lib"
+	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/nearrelay"
 	"github.com/sashabaranov/go-openai"
 )
 
 const API_TYPE_OPENAI = "openai"
+
+// API_TYPE_NEAR_RELAY is a NEAR AI Cloud model. If its model has the tee tag on
+// chain, the node serves it only through a relay: consumers verify NEAR and
+// encrypt to it themselves, and the node forwards what it cannot read. Then this
+// adapter carries only the node's own requests, the health probe and the
+// operator's local chat. Without the tag it is an ordinary model, and this
+// adapter serves its prompts too. Either way it sends the NEAR key only to
+// nearrelay.ChatCompletionsURL, which the models-config loader sets.
+const API_TYPE_NEAR_RELAY = nearrelay.ApiType
 
 type OpenAI struct {
 	baseURL    string
@@ -519,8 +529,12 @@ func (a *OpenAI) ApiType() string {
 	return API_TYPE_OPENAI
 }
 
+// isStreamFinished is true only for the terminator itself, which some backends
+// send in quotes. A chunk whose content merely contains the text "[DONE]" is a
+// chunk like any other: taking it for the end would cut the answer short and
+// report it as complete.
 func isStreamFinished(data string) bool {
-	return strings.Index(data, StreamDone) != -1
+	return strings.Trim(data, " \"\r") == StreamDone
 }
 
 func isContentTypeStream(header http.Header) bool {

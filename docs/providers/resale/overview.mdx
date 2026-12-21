@@ -25,7 +25,7 @@ flowchart LR
 
 - You are bound by the upstream provider's TOS — many forbid resale; check first.
 - Your margins depend on upstream pricing changes and rate limits.
-- You cannot offer TEE attestation guarantees (see [TEE overview](/concepts/tee-overview)) because you do not control the backend.
+- You cannot offer TEE attestation guarantees (see [TEE overview](/concepts/tee-overview)) because you do not control the backend. The exception is NEAR AI Cloud: consumers verify its TEEs themselves, and your node needs no SecretVM. See [NEAR AI Cloud relay](/providers/full/near-backend).
 
 ## Venice Diem holders
 
@@ -35,7 +35,7 @@ If you already pay for **Venice Diem** (or similar) and want a low-friction way 
 
 1. You run a normal proxy-router (containerized or bare-metal) — see [Container P-Node](/providers/resale/container-pnode).
 2. In your `models-config.json` you set `apiUrl` to the upstream's chat completions endpoint and `apiKey` to your upstream account key. Optional `parameters` steer that upstream call with host fields the consumer never sends. See [Provider steering](/reference/models-config#provider-steering).
-3. You register your provider on chain, then **prefer bidding on an existing model** from [active.mor.org](https://active.mor.org/status) — same as a standard full provider, just **without the `tee` tag**. Mint a new model only when nothing suitable exists. [MyProvider](https://myprovider.mor.org) is the easiest UI for this.
+3. You register your provider on chain, then **prefer bidding on an existing model** from [active.mor.org](https://active.mor.org/status) — same as a standard full provider, just **without the `tee` tag** (a [NEAR relay](/providers/full/near-backend) model is the one exception). Mint a new model only when nothing suitable exists. [MyProvider](https://myprovider.mor.org) is the easiest UI for this.
 4. Consumer prompts arrive on `:3333`, get routed to your proxy-router on `:8082`, which forwards to the upstream `apiUrl`. Upstream responses stream back the same way.
 
 ## Things to watch for

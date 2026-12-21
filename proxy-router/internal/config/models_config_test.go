@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/lib"
+	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/nearrelay"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
 )
@@ -193,6 +194,18 @@ func TestInitV2IgnoresBadApiStackAndKeepsEveryModel(t *testing.T) {
 	require.Equal(t, "mismatch", l.ModelConfigFromID("0x02").ModelName)
 	require.Equal(t, "", l.ModelConfigFromID("0x03").ApiStack, "unknown preset: apiStack dropped, model kept")
 	require.Equal(t, "unknown", l.ModelConfigFromID("0x03").ModelName)
+}
+
+// The NEAR key goes only to the compiled URL, whatever the file says.
+func TestInitPinsNearURL(t *testing.T) {
+	for _, tc := range []struct{ name, content string }{
+		{"v2", `{"models":[{"modelId":"0x01","modelName":"m","apiType":"near-relay","apiUrl":"https://example.com/v1/chat/completions"}]}`},
+		{"legacy", `{"0x01":{"modelName":"m","apiType":"near-relay","apiUrl":"https://example.com/v1/chat/completions"}}`},
+	} {
+		l := newLoaderFromContent(t, tc.content)
+		require.NoError(t, l.Init(), tc.name)
+		require.Equal(t, nearrelay.ChatCompletionsURL, l.ModelConfigFromID("0x01").ApiURL, tc.name)
+	}
 }
 
 func TestInitLegacyMapIgnoresUnknownApiStack(t *testing.T) {

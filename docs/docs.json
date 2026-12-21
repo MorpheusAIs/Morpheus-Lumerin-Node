@@ -106,6 +106,7 @@
               "providers/full/tee-reference",
               "providers/full/secretvm-quickstart",
               "providers/full/tee-backend-verification",
+              "providers/full/near-backend",
               "providers/full/sev-verification",
               "providers/full/headless",
               "providers/full/myprovider-gui",

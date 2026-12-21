@@ -9,6 +9,7 @@ import (
 
 	gcs "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/chatstorage/genericchatstorage"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/lib"
+	"github.com/stretchr/testify/require"
 )
 
 func promptViaMockBackend(t *testing.T, statusCode int, responseBody string) *gcs.AiEngineErrorResponse {
@@ -87,4 +88,21 @@ func TestAiEngineErrorResponseHTTPStatusCode(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Only the terminator line ends a stream. A delta that carries the text
+// "[DONE]" is content: taking it for the end would cut the answer short and
+// still report it as complete.
+func TestReadStreamEndsOnlyAtExactDone(t *testing.T) {
+	chunk := func(content string) string {
+		return `data: {"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"` + content + `"}}]}` + "\n\n"
+	}
+	body := chunk("print [DONE] when") + chunk(" finished") + "data: [DONE] \n\n" + chunk("after the end")
+
+	_, chunks, errResp := promptWithMeta(t, metaBackend{status: 200, headers: map[string]string{"Content-Type": "text/event-stream"}, body: body}, true)
+	require.Nil(t, errResp)
+	require.Len(t, chunks, 3)
+	require.Equal(t, "print [DONE] when", chunks[0].String())
+	require.Equal(t, " finished", chunks[1].String())
+	require.Equal(t, gcs.ChunkTypeControl, chunks[2].Type())
 }

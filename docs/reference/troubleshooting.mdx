@@ -145,6 +145,7 @@ The bundled `tinyllama` is a **demo** model. It will hallucinate, miscount, and 
 
 ## Provider-side: TEE attestation fails on the consumer
 
+- If the model is a [NEAR relay](/providers/full/near-backend) model (`apiType` `near-relay`), nothing is wrong on your side. The consumer's release has no NEAR support, so it checks your node as a SecretVM, which a NEAR relay node need not be. See [Which consumers can use it](/providers/full/near-backend#which-consumers-can-use-it). If you added the `tee` tag less than 10 minutes ago, your node does not mark the model as relayed yet: wait until it does.
 - Confirm your model is registered with the `tee` tag.
 - Confirm the consumer is on `v6.0.0+` (Phase 1) or `v7.0.0+` for full benefit.
 - Recheck the SecretVM portal at https://secretai.scrtlabs.com/attestation with your compose and VM URL — all three layers must pass.

@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/lib"
+	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/nearrelay"
 	"github.com/ethereum/go-ethereum/common"
 )
 
@@ -173,6 +174,7 @@ func (e *ModelConfigLoader) load() (ModelConfigs, error) {
 		}
 		cfgs := make(ModelConfigs, len(modelConfigsV2.Models))
 		for _, v := range modelConfigsV2.Models {
+			v.ModelConfig = e.loadNearURL(v.ID, v.ModelConfig)
 			v.ApiStack = e.loadApiStack(v.ID, v.ModelConfig)
 			v.Capabilities = e.loadCapabilities(v.ID, v.ModelConfig)
 			cfgs[v.ID] = v.ModelConfig
@@ -195,12 +197,34 @@ func (e *ModelConfigLoader) load() (ModelConfigs, error) {
 		return nil, fmt.Errorf("invalid models config: %w", err)
 	}
 	for id, cfg := range modelConfigs {
+		cfg = e.loadNearURL(id, cfg)
 		cfg.ApiStack = e.loadApiStack(id, cfg)
 		cfg.Capabilities = e.loadCapabilities(id, cfg)
 		modelConfigs[id] = cfg
 	}
 
 	return modelConfigs, nil
+}
+
+// loadNearURL pins the URL of a NEAR model (PinNearURL), and warns when the file
+// names another one.
+func (e *ModelConfigLoader) loadNearURL(modelID string, cfg ModelConfig) ModelConfig {
+	pinned := PinNearURL(cfg)
+	if cfg.ApiURL != "" && cfg.ApiURL != pinned.ApiURL {
+		e.log.Warnf("model %s: apiUrl is ignored, a %s model always uses %s", modelID, nearrelay.ApiType, nearrelay.ChatCompletionsURL)
+	}
+	return pinned
+}
+
+// PinNearURL points a NEAR model at the compiled NEAR URL, whatever the file
+// says. Every reader of models-config uses it, so no config field can send the
+// NEAR key elsewhere: not the adapter, the health probe, API detection, the
+// connection check or a diagnostics command.
+func PinNearURL(cfg ModelConfig) ModelConfig {
+	if cfg.ApiType == nearrelay.ApiType {
+		cfg.ApiURL = nearrelay.ChatCompletionsURL
+	}
+	return cfg
 }
 
 // An invalid apiStack degrades only that model: main.go merely warns on an

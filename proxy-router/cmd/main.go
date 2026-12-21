@@ -23,6 +23,7 @@ import (
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/interfaces"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/lib"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/modelhealth"
+	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/nearai"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/proxyapi"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/proxyctl"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/repositories/contracts"
@@ -292,6 +293,7 @@ func start() error {
 	// owner(), matching SessionSettlement._isValidProviderReceipt's contract-owner branch.
 	providerAuthResolver := proxyapi.NewProviderAuthResolver(ethClient)
 	proxyRouterApi.SetProviderAuthResolver(providerAuthResolver)
+	proxyRouterApi.SetNearClient(nearai.NewClient(appLog.Named("NEAR")))
 	explorer := blockchainapi.NewBlockscoutApiV2Client(cfg.Blockchain.BlockscoutApiUrl, log.Named("INDEXER"))
 	var teeVerifier *attestation.Verifier
 	if cfg.TEE.PortalURL != "" || cfg.TEE.ImageRepo != "" {
@@ -355,6 +357,9 @@ func start() error {
 	// Startup pre-flight: attest models that have "tee" tag on-chain
 	modelIDs, modelConfigs := modelConfigLoader.GetAll()
 	for i, mc := range modelConfigs {
+		if mc.ApiType == aiengine.API_TYPE_NEAR_RELAY {
+			continue // consumers verify NEAR themselves
+		}
 		tags, err := blockchainApi.GetModelTags(context.Background(), modelIDs[i])
 		if err != nil {
 			appLog.Debugf("cannot fetch model %s tags from blockchain: %s", modelIDs[i].Hex(), err)
@@ -421,6 +426,7 @@ func start() error {
 			Models:       blockchainApi,
 			ModelConfigs: modelConfigLoader,
 			TeeStatus:    backendVerifier,
+			NearCatalog:  nearai.NewCatalog(appLog.Named("NEAR")),
 			ApiDetect:    apiDetect,
 			ApiDetectTTL: cfg.Proxy.ModelApiDetectTTL,
 			// Inference-traffic probes (design contract §5): opt-in, they

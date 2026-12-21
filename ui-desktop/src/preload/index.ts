@@ -81,6 +81,7 @@ const legacyIpcChannels = new Set([
   'get-session-duration-bounds',
   'estimate-open-session',
   'get-bid-info',
+  'get-session-tee',
   'close-session',
   'open-session',
   'get-sessions-by-provider',

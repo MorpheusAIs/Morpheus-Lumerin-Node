@@ -3472,7 +3472,7 @@
                         "BasicAuth": []
                     }
                 ],
-                "description": "sends a handshake to the provider",
+                "description": "sends a handshake to the provider. For a model served through a NEAR relay nothing is verified here. On such a model, send prompts only while GET /proxy/sessions/{id}/tee shows near-ohttp: only then do they go through NEAR, which the node verifies before the first one",
                 "produces": [
                     "application/json"
                 ],
@@ -3574,6 +3574,52 @@
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/structs.ErrRes"
+                        }
+                    }
+                }
+            }
+        },
+        "/proxy/sessions/{id}/tee": {
+            "get": {
+                "security": [
+                    {
+                        "BasicAuth": []
+                    }
+                ],
+                "description": "Returns how the session was opened and, for a session served through a NEAR relay, the model that served the last reply and the state of its receipt check",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "chat"
+                ],
+                "summary": "Get TEE status of a session",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Session ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/proxyapi.SessionTeeRes"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/structs.ErrRes"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/structs.ErrRes"
                         }
@@ -5602,6 +5648,48 @@
                 }
             }
         },
+        "proxyapi.SessionTeeReply": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "description": "ID is the completion id, absent while the receipt is pending",
+                    "type": "string"
+                },
+                "receipt": {
+                    "description": "Receipt is the check of the model's signature over the reply. After failed the session takes no more prompts",
+                    "type": "string",
+                    "enum": [
+                        "pending",
+                        "verified",
+                        "unverified",
+                        "failed"
+                    ]
+                }
+            }
+        },
+        "proxyapi.SessionTeeRes": {
+            "type": "object",
+            "properties": {
+                "lastReply": {
+                    "description": "LastReply is absent until the first reply. Only on a session served through a NEAR relay",
+                    "allOf": [
+                        {
+                            "$ref": "#/definitions/proxyapi.SessionTeeReply"
+                        }
+                    ]
+                },
+                "servedModel": {
+                    "description": "ServedModel is the NEAR model id of the last reply. Only on a session served through a NEAR relay",
+                    "type": "string",
+                    "example": "z-ai/glm-5.3-flash"
+                },
+                "teeMode": {
+                    "description": "TeeMode is how the session was opened: near-ohttp, secretvm, none for one opened in the ordinary way, without a TEE check (with POST /proxy/sessions/initiate, or on a model without the tee tag that the provider relayed before), or empty when unknown or not a TEE session",
+                    "type": "string",
+                    "example": "near-ohttp"
+                }
+            }
+        },
         "proxyapi.UpdateChatTitleReq": {
             "type": "object",
             "required": [
@@ -6964,6 +7052,10 @@
                 },
                 "promptCorrect": {
                     "type": "boolean"
+                },
+                "relayStatus": {
+                    "description": "RelayStatus marks a model that the provider serves only through a NEAR\nrelay, and is set only in the pong, where it repeats Status. A consumer\nthat can use the relay opens the session through it. A release with NEAR\nsupport that cannot use it skips the model. Older releases ignore the\nfield, try the bid and fail before any MOR is locked.",
+                    "type": "string"
                 },
                 "status": {
                     "type": "string"

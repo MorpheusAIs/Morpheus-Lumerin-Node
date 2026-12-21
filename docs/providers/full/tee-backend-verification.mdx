@@ -3,7 +3,7 @@ title: "TEE backend verification (Phase 2)"
 description: "How the provider's P-Node cryptographically verifies its backend LLM: full attestation flow, TLS binding, RTMR3 workload replay, GPU/NRAS verification, per-prompt fast verify, and known gaps."
 audience: ["provider-full", "developer"]
 product: ["proxy-router"]
-last_verified: "v7.9.0"
+last_verified: "2026-12-20"
 source: "proxy-router/docs/tee-backend-verification.md"
 ---
 
@@ -19,6 +19,8 @@ C-Node (v6.0.0+) ──── Phase 1 ────▶ P-Node -tee image (v7.0.0+
 ```
 
 This document describes **Phase 2 only** — the verification performed **by the P-Node** (the provider's proxy-router running inside its own TEE) **against its backend LLM**. Phase 1 (consumer verifying the P-Node) is documented in the [TEE reference](/providers/full/tee-reference).
+
+It covers a backend running on SecretVM. NEAR AI Cloud models need no SecretVM: the consumer's node verifies NEAR itself, and neither phase runs. See [NEAR AI Cloud relay](/providers/full/near-backend).
 
 Phase 2 is entirely self-contained inside the P-Node: the consumer never talks to the backend LLM directly and never sees the backend's attestation quote. The consumer trusts Phase 2 transitively, because it has already attested (in Phase 1) that the P-Node is running the exact `-tee` binary that implements Phase 2 faithfully. This is why **a v6.0.0+ consumer paired with a v7.0.0+ provider gains all Phase 2 guarantees without any client-side change**.
 
@@ -236,6 +238,8 @@ TEE verification is enabled **per-model on the blockchain**, not in the local `m
 - On the **provider** side: performs full `AttestBackend` against that model's `apiUrl` host at startup, and runs `FastVerifyBackend` on every inference prompt (see [Per-prompt fast verify](#per-prompt-fast-verify)).
 - On the **consumer** side: runs `VerifyProviderQuick` against the provider's P-Node at session open and on every prompt, refusing to forward inference if attestation fails.
 
+The exception is a model with `apiType: "near-relay"` in `models-config.json`. With the `tee` tag, it is served through a NEAR relay: both checks above are skipped, because the consumer verifies NEAR AI Cloud instead ([NEAR AI Cloud relay](/providers/full/near-backend)). Without the tag, it is an ordinary model.
+
 Tag detection is implemented in `internal/blockchainapi/model_tags.go`:
 
 ```go
@@ -249,7 +253,7 @@ func IsTeeModel(tags []string) bool {
 }
 ```
 
-No `isTee` field is required (or accepted) in `models-config.json` — the `models-config-schema.json` does not declare one. The only model-config values that matter for TEE are `modelId` (which the proxy-router uses to look up the on-chain tags) and `apiUrl` (the backend LLM endpoint).
+No `isTee` field is required (or accepted) in `models-config.json` — the `models-config-schema.json` does not declare one. For a SecretVM backend, the only model-config values that matter for TEE are `modelId` (which the proxy-router uses to look up the on-chain tags) and `apiUrl` (the backend LLM endpoint).
 
 ### Backend attestation endpoint derivation
 
@@ -289,7 +293,7 @@ Use this endpoint for monitoring and operational visibility into the TEE verific
 
 ## Architecture
 
-All TEE verification code resides in `proxy-router/internal/attestation/`:
+The SecretVM verification code resides in `proxy-router/internal/attestation/`. (The consumer's check of NEAR AI Cloud is separate, in `proxy-router/internal/nearai/`.)
 
 | File | Component | Responsibility |
 |------|-----------|---------------|

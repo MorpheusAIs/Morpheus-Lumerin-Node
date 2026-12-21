@@ -33,6 +33,11 @@ type SessionReq struct {
 	// Enc declares the content encoding this consumer will use for the
 	// session's prompts (EncECIES). Omitted by consumers that send unencrypted.
 	Enc string `json:"enc,omitempty" validate:"omitempty,oneof=ecies"`
+	// Relay declares that the session is served only through session.relay
+	// (nearrelay.Scheme). Set only for a provider whose signed RelayDescriptor
+	// names the scheme: the field is in the signed payload, so a provider that
+	// does not know it would fail signature verification.
+	Relay string `json:"relay,omitempty" validate:"omitempty,oneof=near-ohttp"`
 }
 
 type SessionRes struct {
@@ -190,6 +195,55 @@ type CapabilitiesRes struct {
 	Capabilities []string      `json:"capabilities" validate:"required"`
 	Timestamp    uint64        `json:"timestamp"    validate:"required,number"`
 	Signature    lib.HexString `json:"signature"    validate:"required,hexadecimal"`
+}
+
+// RelayDescribeReq asks a provider whether it serves a model by relaying opaque
+// bytes to NEAR. It is unsigned, as nothing in the answer is secret.
+type RelayDescribeReq struct {
+	Nonce   lib.HexString `json:"nonce"   validate:"required,hexadecimal"`
+	ModelID common.Hash   `json:"modelid" validate:"required,hex32"`
+}
+
+// RelayDescribeRes carries a RelayDescriptor. Signature is the provider key over
+// the exact bytes of Describe, so a field added to the descriptor later does not
+// break older consumers.
+type RelayDescribeRes struct {
+	Describe  json.RawMessage `json:"describe"  validate:"required"`
+	Signature lib.HexString   `json:"signature" validate:"required,hexadecimal"`
+}
+
+// RelayDescriptor says how a provider serves one model.
+type RelayDescriptor struct {
+	Nonce   lib.HexString `json:"nonce"   validate:"required,hexadecimal"`
+	ModelID common.Hash   `json:"modelid" validate:"required,hex32"`
+	// Scheme is nearrelay.Scheme, or empty for a model that is not relayed.
+	Scheme string `json:"scheme"`
+	// Upstream is the NEAR model id.
+	Upstream string `json:"upstream,omitempty"`
+}
+
+// RelayReq is network.relay: an OHTTP request the provider posts to NEAR without
+// its key. It belongs to no session.
+type RelayReq struct {
+	Body []byte `json:"body" validate:"required"`
+}
+
+// SessionRelayReq is session.relay: an OHTTP request the provider posts to NEAR
+// with the key of the session's model.
+type SessionRelayReq struct {
+	SessionID common.Hash   `json:"sessionid" validate:"required,hex32"`
+	Body      []byte        `json:"body"      validate:"required"`
+	Timestamp uint64        `json:"timestamp" validate:"required,number"`
+	Signature lib.HexString `json:"signature,omitempty" validate:"required,hexadecimal"`
+}
+
+// RelayFrame is one result of network.relay and session.relay. The first frame
+// carries NEAR's HTTP status and every later one a piece of the OHTTP answer.
+// Frames are not signed: OHTTP authenticates every byte, their order and the
+// end of the answer.
+type RelayFrame struct {
+	Status int    `json:"status,omitempty"`
+	Chunk  []byte `json:"chunk,omitempty"`
 }
 
 type PongRes struct {

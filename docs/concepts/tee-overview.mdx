@@ -1,6 +1,6 @@
 ---
 title: "TEE: trusted execution overview"
-description: "The two-hop trust chain (consumer → P-Node → backend LLM) introduced in v7.0.0. What it guarantees, what it does not, and how it is enforced."
+description: "The two-hop trust chain (consumer → P-Node → backend LLM) introduced in v7.0.0, and the NEAR relay, where the consumer verifies the model's TEE itself. What they guarantee, what they do not, and how they are enforced."
 audience: ["consumer", "provider-full", "developer"]
 product: ["proxy-router"]
 last_verified: "v7.7.0"
@@ -15,6 +15,8 @@ C-Node (v6.0.0+) ─Phase 1─▶ P-Node -tee image (v7.0.0+) ─Phase 2─▶ B
 - **Phase 1** is what the **consumer's proxy-router** runs against the provider's P-Node.
 - **Phase 2** is what the **provider's P-Node (v7.0.0+)** runs against its own backend LLM. The consumer never sees Phase 2 directly.
 - A v6.0.0+ consumer paired with a v7.0.0+ provider gets the full chain transparently — **no consumer-side upgrade is needed** to benefit from Phase 2.
+
+A `tee` model can also be served on a third path that uses neither phase: the [NEAR relay](#the-third-path-near-relay).
 
 ## What Phase 1 proves
 
@@ -39,6 +41,24 @@ Phase 2 runs **entirely inside the provider's P-Node**. For each `tee`-tagged mo
 - MRTD + RTMR0-2 are looked up in the published SecretVM TDX artifact registry to confirm firmware/VM/kernel/initramfs.
 - Per-model attestation state is exposed on `GET /v1/models/attestation` for monitoring and forensics.
 
+## The third path: NEAR relay
+
+Some `tee` models run in the TEEs of **NEAR AI Cloud** instead of a SecretVM. Here the consumer's proxy-router checks NEAR's TEEs itself. The provider has no part in that check:
+
+```
+C-Node ──encrypted──▶ P-Node (any machine) ──same bytes──▶ NEAR AI Cloud (TEE)
+```
+
+- The consumer's node encrypts every prompt for the model TEE that it has checked. The P-Node only forwards the bytes and cannot read them, so it needs no TEE of its own.
+- The consumer's node fetches the proof of NEAR's gateway from `cloud-api.near.ai` directly. It trusts whoever holds a valid TLS certificate for that host, if the proof comes from a genuine TEE.
+- The consumer's node compares the machines that serve the model with the ones that NEAR shows it directly. For now the values to compare with come from NEAR itself, so this does not protect against a compromised NEAR gateway: see the [limits](/providers/full/near-backend#limits).
+- Phase 1 and Phase 2 do not run. There is no SecretVM in this path to check.
+- The model signs a receipt for every answer, and the consumer's node checks it.
+- **The consumer needs a release with NEAR support.** Older releases and mobile apps cannot use these models. They may try such a bid, but the attempt fails before any MOR is locked.
+- If a check fails, the request fails. The prompt is not sent in another way.
+
+The provider decides which path a model uses, and the consumer's node follows it without any setting. [`GET /proxy/sessions/{id}/tee`](/reference/api-endpoints#session-tee-status) shows which path a session took. Setup, what stays visible and the limits: [NEAR AI Cloud relay](/providers/full/near-backend).
+
 ## What it does *not* prove
 
 - It does **not** prove the *quality* of the model's output. TEE attests the *software*, not the *answer*.
@@ -60,5 +80,8 @@ Phase 2 runs **entirely inside the provider's P-Node**. For each `tee`-tagged mo
   </Card>
   <Card title="Backend verification (developer)" icon="code" href="/providers/full/tee-backend-verification">
     The full Phase 2 reference: attestation flow, TLS binding, RTMR3 replay, fast verify, and known gaps.
+  </Card>
+  <Card title="NEAR AI Cloud relay" icon="right-left" href="/providers/full/near-backend">
+    Serve a NEAR model from a plain Docker P-Node, and what the consumer verifies.
   </Card>
 </CardGroup>

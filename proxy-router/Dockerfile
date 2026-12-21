@@ -1,6 +1,6 @@
 # Stage 1: Build
-# Go 1.26.10, the version in the go line of go.mod. CI builds the release binaries with the same version.
-FROM golang:1.26.10-bookworm@sha256:632dff7351799a5a9954a48dc06670ade72ee44e8c351cdc0e5a57af2fea21af AS builder
+# Go 1.27.5, the version in the go line of go.mod. CI builds the release binaries with the same version.
+FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS builder
 
 # Refresh the CA bundle that is copied into the scratch image below.
 # - apt-get update fails on any index error (retried for transient mirror errors)

@@ -19,6 +19,7 @@ type BidGetter interface {
 }
 
 type SessionService interface {
+	BidGetter
 	OpenSessionByModelId(ctx context.Context, modelID common.Hash, duration *big.Int, isDirectPayment, fromPool, isFailoverEnabled bool, omitProvider common.Address, agentUsername string) (common.Hash, error)
 	// CloseSessionReportingPool closes the session and reports whether the
 	// close the chain accepted was the pool close.

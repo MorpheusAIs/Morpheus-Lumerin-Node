@@ -74,6 +74,12 @@ type TeeStatusProvider interface {
 	ReattestBackend(ctx context.Context, modelID string, endpoint string) error
 }
 
+// NearCatalog says whether NEAR AI Cloud serves a model, by its NEAR model id,
+// in its own TEE (implemented by nearai.Catalog). Optional dependency.
+type NearCatalog interface {
+	TeeAttested(ctx context.Context, model string) (bool, error)
+}
+
 type ApiDetector interface {
 	Detect(ctx context.Context, cfg config.ModelConfig) *system.ModelApiSpec
 }
@@ -159,6 +165,8 @@ type Checker struct {
 	// per model (design contract §5, harvest) and what the verifier
 	// established; merged onto the detection result after every probe.
 	runtime *runtimeStore
+	// nearTee is the last answer of NEAR's catalog per NEAR model id.
+	nearTee map[string]bool
 	// sleepFn paces backend requests; nil means a timer. Tests observe the
 	// pacing through it.
 	sleepFn func(ctx context.Context, d time.Duration) bool
@@ -185,7 +193,10 @@ type Deps struct {
 	// first sweep relies on the startup attestation), and models whose
 	// attestation does not pass are reported as tee_unverified.
 	TeeStatus TeeStatusProvider
-	ApiDetect ApiDetector
+	// NearCatalog is optional; when set, a NEAR model with the tee tag is
+	// reported as tee_unverified unless NEAR serves it in its own TEE.
+	NearCatalog NearCatalog
+	ApiDetect   ApiDetector
 	// ApiDetectTTL is MODEL_API_DETECT_TTL, the TTL the detector caches by;
 	// runtime evidence harvested from the health probe is re-merged for the
 	// same span after a probe stops producing it, and the verifier completes
@@ -218,6 +229,7 @@ func NewChecker(deps Deps, interval, timeout, probeDelay time.Duration, maxConse
 		modelMeta:            make(map[string]modelMeta),
 		failures:             make(map[string]failureStreak),
 		runtime:              newRuntimeStore(deps.ApiDetectTTL),
+		nearTee:              make(map[string]bool),
 		triggerCh:            make(chan struct{}, 1),
 	}
 }
@@ -355,7 +367,7 @@ func (c *Checker) reportUnconfigured(ctx context.Context, modelID common.Hash, b
 
 	c.log.Warnf("active bid %s for model %s has no entry in models config", lib.Short(bidID), lib.Short(modelID))
 
-	if meta, err := c.modelMetaFor(ctx, modelID); err == nil {
+	if meta, err := c.modelMetaFor(ctx, modelID, false); err == nil {
 		report.ModelName = meta.name
 		report.ModelType = string(meta.modelType)
 	}
@@ -515,7 +527,10 @@ func (c *Checker) checkModel(ctx context.Context, modelID common.Hash, bidID com
 		return
 	}
 
-	modelMeta, err := c.modelMetaFor(ctx, modelID)
+	// The tee tag of a NEAR model decides how it is served, so its tags are read
+	// on every sweep, as the receiver reads them again too.
+	isNear := cfg.ApiType == aiengine.API_TYPE_NEAR_RELAY
+	modelMeta, err := c.modelMetaFor(ctx, modelID, isNear)
 	if err != nil {
 		c.log.Warnf("model %s: cannot resolve model metadata: %s", lib.Short(modelID), err)
 		report.Status = system.ModelHealthStatusSkipped
@@ -533,7 +548,10 @@ func (c *Checker) checkModel(ctx context.Context, modelID common.Hash, bidID com
 	// attestation does not pass cannot serve sessions (session requests are
 	// rejected by the receiver), so it is reported as tee_unverified and the
 	// backend probe is skipped.
-	if modelMeta.isTee && c.deps.TeeStatus != nil {
+	//
+	// A NEAR model is not attested here: the consumers of a TEE one verify NEAR
+	// themselves. Its probe tells whether the key, the credits and the model work.
+	if modelMeta.isTee && c.deps.TeeStatus != nil && !isNear {
 		if reattestTee {
 			attestCtx, cancel := context.WithTimeout(ctx, c.timeout)
 			if err := c.deps.TeeStatus.ReattestBackend(attestCtx, modelID.Hex(), cfg.ApiURL); err != nil {
@@ -549,6 +567,22 @@ func (c *Checker) checkModel(ctx context.Context, modelID common.Hash, bidID com
 			report.ErrorKind = system.ModelHealthErrorTeeAttestation
 			return
 		}
+	}
+
+	// A NEAR model with the tee tag is served only through the relay, which is
+	// worth something only if NEAR runs the model in its own TEE.
+	if isNear && modelMeta.isTee && !c.nearTeeAttested(ctx, modelID, cfg.ModelName) {
+		c.log.Warnf("model %s: NEAR does not serve it in its TEE, reporting tee_unverified", lib.Short(modelID))
+		report.Status = system.ModelHealthStatusTeeUnverified
+		report.ErrorKind = system.ModelHealthErrorTeeAttestation
+		return
+	}
+
+	// NEAR serves chat completions, whatever the tags say. Its type is known,
+	// so a failed probe reports unhealthy.
+	modelType := modelMeta.modelType
+	if isNear {
+		modelType = structs.ModelTypeLLM
 	}
 
 	// typeGuessed records that the model carries no recognised type tag and the
@@ -571,7 +605,7 @@ func (c *Checker) checkModel(ctx context.Context, modelID common.Hash, bidID com
 		c.probeVideo(ctx, modelID, cfg, &report)
 		return
 	}
-	if modelMeta.modelType == structs.ModelTypeVIDEO {
+	if modelType == structs.ModelTypeVIDEO {
 		// Tagged video but served through a chat adapter: there is no video
 		// adapter to probe. Nothing heals such a model, so the sweep does what
 		// a healthy probe does for the others: the session-failure streak
@@ -582,7 +616,7 @@ func (c *Checker) checkModel(ctx context.Context, modelID common.Hash, bidID com
 	}
 
 	var probe func(ctx context.Context, adapter aiengine.AIEngineStream, report *system.ModelHealthReport) error
-	switch modelMeta.modelType {
+	switch modelType {
 	case structs.ModelTypeLLM:
 		probe = llmProbe
 	case structs.ModelTypeEMBEDDING:
@@ -667,7 +701,7 @@ func (c *Checker) checkModel(ctx context.Context, modelID common.Hash, bidID com
 	// The inference-traffic probes follow a healthy chat probe only: they
 	// are chat requests, and a backend that failed the plain one answers
 	// nothing about its features.
-	if (modelMeta.modelType == structs.ModelTypeLLM || typeGuessed) && api != nil {
+	if (modelType == structs.ModelTypeLLM || typeGuessed) && api != nil {
 		c.verify(ctx, modelID, cfg, api, adapter)
 	}
 }
@@ -1082,17 +1116,23 @@ func (c *Checker) probeDecisions(ctx context.Context, adapter aiengine.AIEngineS
 }
 
 // modelMetaFor resolves the public on-chain name and type of a model,
-// caching the result. Both come from a single registry read.
-func (c *Checker) modelMetaFor(ctx context.Context, modelID common.Hash) (modelMeta, error) {
+// caching the result. Both come from a single registry read. With fresh the
+// registry is read even when a result is cached, which then counts only if
+// that read fails.
+func (c *Checker) modelMetaFor(ctx context.Context, modelID common.Hash, fresh bool) (modelMeta, error) {
 	c.mu.RLock()
 	cached, ok := c.modelMeta[modelID.Hex()]
 	c.mu.RUnlock()
-	if ok {
+	if ok && !fresh {
 		return cached, nil
 	}
 
 	name, tags, err := c.deps.Models.GetModelNameAndTags(ctx, modelID)
 	if err != nil {
+		if ok {
+			c.log.Warnf("model %s: cannot read the model from the chain again, the last reading counts: %s", lib.Short(modelID), err)
+			return cached, nil
+		}
 		return modelMeta{}, err
 	}
 
@@ -1107,6 +1147,27 @@ func (c *Checker) modelMetaFor(ctx context.Context, modelID common.Hash) (modelM
 	c.modelMeta[modelID.Hex()] = meta
 	c.mu.Unlock()
 	return meta, nil
+}
+
+// nearTeeAttested asks NEAR's catalog whether NEAR serves a model in its own
+// TEE. When the catalog cannot be read its last answer counts, and without one
+// the answer is no. Without a catalog the answer is yes.
+func (c *Checker) nearTeeAttested(ctx context.Context, modelID common.Hash, nearModel string) bool {
+	if c.deps.NearCatalog == nil {
+		return true
+	}
+	catalogCtx, cancel := context.WithTimeout(ctx, c.timeout)
+	attested, err := c.deps.NearCatalog.TeeAttested(catalogCtx, nearModel)
+	cancel()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err != nil {
+		c.log.Warnf("model %s: cannot read NEAR's catalog, its last answer counts: %s", lib.Short(modelID), err)
+		return c.nearTee[nearModel]
+	}
+	c.nearTee[nearModel] = attested
+	return attested
 }
 
 func (c *Checker) getReport(modelID string) (system.ModelHealthReport, bool) {

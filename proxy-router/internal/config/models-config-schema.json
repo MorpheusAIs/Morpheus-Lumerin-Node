@@ -22,9 +22,9 @@
           },
           "apiType": {
             "title": "API Type",
-            "description": "Defines the type of API to be used with this model. renderful and byteplus-video are hosted video job vendors: apiUrl is the vendor API base (https://api.renderful.ai/api/v1, https://ark.ap-southeast.bytepluses.com/api/v3), modelName the vendor model id, and the model serves video jobs (POST /v1/video/jobs on the consumer), never chat.",
+            "description": "Defines the type of API to be used with this model. renderful and byteplus-video are hosted video job vendors: apiUrl is the vendor API base (https://api.renderful.ai/api/v1, https://ark.ap-southeast.bytepluses.com/api/v3), modelName the vendor model id, and the model serves video jobs (POST /v1/video/jobs on the consumer), never chat. near-relay is a NEAR AI Cloud model: modelName is the NEAR model id and apiKey the NEAR API key. apiUrl is ignored because the node always uses https://cloud-api.near.ai/v1/chat/completions, and apiStack is ignored too. With the tee tag on chain the model is served only through the relay: consumers verify NEAR and encrypt to it themselves, this node forwards bytes it cannot read, and the model serves chat completions only. Without the tag it is an ordinary model, served with the NEAR key, without NEAR encryption.",
             "type": "string",
-            "enum": ["openai", "claudeai", "prodia-sd", "prodia-sdxl", "prodia-v2", "hyperbolic-sd", "decisions", "renderful", "byteplus-video"]
+            "enum": ["openai", "near-relay", "claudeai", "prodia-sd", "prodia-sdxl", "prodia-v2", "hyperbolic-sd", "decisions", "renderful", "byteplus-video"]
           },
           "apiStack": {
             "title": "API Stack",
@@ -52,7 +52,7 @@
           },
           "parameters": {
             "title": "Provider steering parameters",
-            "description": "Provider steering defaults merged into the upstream request. For apiType openai: top-level chat-completions field names or dotted paths into a nested object (venice_parameters.include_venice_system_prompt). Valid JSON values are sent as JSON, anything else as a string. The configured value replaces the same key from the consumer. model, messages, and stream are never replaced. Image adapters use this for settings such as cfg_scale and steps.",
+            "description": "Provider steering defaults merged into the upstream request. For apiType openai, and near-relay without the tee tag: top-level chat-completions field names or dotted paths into a nested object (venice_parameters.include_venice_system_prompt). Valid JSON values are sent as JSON, anything else as a string. The configured value replaces the same key from the consumer. model, messages, and stream are never replaced. Leave it out for near-relay with the tee tag: consumers' prompts never carry it, only the node's own health check does. Image adapters use this for settings such as cfg_scale and steps.",
             "type": "object",
             "additionalProperties": { "type": "string" }
           },

@@ -104,24 +104,57 @@ func (s *SessionStorage) GetSession(id string) (*Session, error) {
 
 // AddSession atomically stores a session and its model-session index in a single transaction.
 func (s *SessionStorage) AddSession(session *Session) error {
+	return s.db.RunInTransaction(func(txn *badger.Txn) error {
+		return setSession(txn, session)
+	})
+}
+
+// RestoreSession stores a session read from the chain. The chain does not know
+// how the session was opened nor how its last receipt check ended, so both are
+// kept from the record that is already there.
+func (s *SessionStorage) RestoreSession(session *Session) error {
+	for {
+		err := s.db.RunInTransaction(func(txn *badger.Txn) error {
+			var existing Session
+			item, err := txn.Get(formatSessionKey(session.Id))
+			if err == nil {
+				// An unreadable record is replaced.
+				_ = item.Value(func(val []byte) error { return json.Unmarshal(val, &existing) })
+			} else if !errors.Is(err, badger.ErrKeyNotFound) {
+				return fmt.Errorf("error reading session %s: %w", session.Id, err)
+			}
+
+			restored := *session
+			restored.TeeMode = existing.TeeMode
+			restored.ServedModel = existing.ServedModel
+			restored.LastReplyID = existing.LastReplyID
+			restored.LastReceipt = existing.LastReceipt
+			return setSession(txn, &restored)
+		})
+		// On a conflict the record has just been written by another caller.
+		if !errors.Is(err, badger.ErrConflict) {
+			return err
+		}
+	}
+}
+
+func setSession(txn *badger.Txn, session *Session) error {
 	sessionJson, err := json.Marshal(session)
 	if err != nil {
 		return err
 	}
 
-	return s.db.RunInTransaction(func(txn *badger.Txn) error {
-		sessionEntry := badger.NewEntry(formatSessionKey(session.Id), sessionJson).WithTTL(SessionTTL)
-		if err := txn.SetEntry(sessionEntry); err != nil {
-			return fmt.Errorf("error storing session %s: %w", session.Id, err)
-		}
+	sessionEntry := badger.NewEntry(formatSessionKey(session.Id), sessionJson).WithTTL(SessionTTL)
+	if err := txn.SetEntry(sessionEntry); err != nil {
+		return fmt.Errorf("error storing session %s: %w", session.Id, err)
+	}
 
-		indexEntry := badger.NewEntry(formatModelSessionKey(session.ModelID, session.Id), []byte{}).WithTTL(SessionTTL)
-		if err := txn.SetEntry(indexEntry); err != nil {
-			return fmt.Errorf("error storing model-session index for %s: %w", session.Id, err)
-		}
+	indexEntry := badger.NewEntry(formatModelSessionKey(session.ModelID, session.Id), []byte{}).WithTTL(SessionTTL)
+	if err := txn.SetEntry(indexEntry); err != nil {
+		return fmt.Errorf("error storing model-session index for %s: %w", session.Id, err)
+	}
 
-		return nil
-	})
+	return nil
 }
 
 // RemoveSession atomically removes a session and its model-session index.
@@ -184,6 +217,49 @@ func (s *SessionStorage) GetSessionsForModel(modelID string) ([]string, error) {
 	}
 
 	return sessionIDs, nil
+}
+
+// AddApproval notes the TEE mode of a session that a caller will open by hand with
+// this provider approval. The note is read once, when that session is opened.
+func (s *SessionStorage) AddApproval(approval []byte, teeMode string) error {
+	return s.db.SetWithTTL(formatApprovalKey(approval), []byte(teeMode), SessionTTL)
+}
+
+// GetApproval returns the noted TEE mode, and empty for an approval without one.
+func (s *SessionStorage) GetApproval(approval []byte) (teeMode string, err error) {
+	mode, err := s.db.Get(formatApprovalKey(approval))
+	if errors.Is(err, badger.ErrKeyNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("error reading a provider approval: %w", err)
+	}
+	return string(mode), nil
+}
+
+func formatApprovalKey(approval []byte) []byte {
+	return []byte(fmt.Sprintf("approval:%x", approval))
+}
+
+// AddRelayRecord notes that the provider once signed that it serves the model
+// through a NEAR relay. The note has no expiry and is never removed.
+func (s *SessionStorage) AddRelayRecord(providerAddr string, modelID string) error {
+	return s.db.Set(formatRelayKey(providerAddr, modelID), []byte{})
+}
+
+func (s *SessionStorage) HasRelayRecord(providerAddr string, modelID string) (bool, error) {
+	_, err := s.db.Get(formatRelayKey(providerAddr, modelID))
+	if errors.Is(err, badger.ErrKeyNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("error reading relay record of provider %s: %w", providerAddr, err)
+	}
+	return true, nil
+}
+
+func formatRelayKey(providerAddr string, modelID string) []byte {
+	return []byte(fmt.Sprintf("relay:%s:%s", strings.ToLower(providerAddr), strings.ToLower(modelID)))
 }
 
 func formatActivityPrefix(modelID string) []byte {

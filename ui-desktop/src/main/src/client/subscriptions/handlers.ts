@@ -19,13 +19,15 @@ import {
 import config from '../../../config'
 import os from 'node:os'
 import fs from 'node:fs'
+import axios from 'axios'
 import {
   AgentAllowanceRequestsRes,
   AgentTxRes,
   AgentUserRes,
   ChatHistory,
   ChatTitle,
-  ResultResponse
+  ResultResponse,
+  SessionTee
 } from './api.types'
 import { Orchestrator } from '../../../orchestrator/orchestrator'
 import log from '../../../logger'
@@ -191,13 +193,14 @@ export function configuredLoopbackProxyUrl(): string {
 export async function proxyFetch<T>(
   pathname: string,
   init: RequestInit = {},
-  label = pathname
+  label = pathname,
+  send: (url: string, init: RequestInit) => Promise<Response> = fetch
 ): Promise<T> {
   const url = `${configuredLoopbackProxyUrl()}${pathname}`
 
   let response: Response
   try {
-    response = await fetch(url, {
+    response = await send(url, {
       ...init,
       headers: { ...(await getAuthHeaders(init.signal)), ...(init.headers ?? {}) }
     })
@@ -218,6 +221,21 @@ export async function proxyFetch<T>(
   }
 
   return body as T
+}
+
+/**
+ * Sends the request that opens a session. fetch gives up after five minutes
+ * without an answer. Verifying a TEE through several providers can take the node
+ * longer, and the session would still open and lock MOR.
+ */
+async function sendSessionOpen(url: string, init: RequestInit): Promise<Response> {
+  const { status, data } = await axios.post<string>(url, init.body, {
+    headers: init.headers as Record<string, string>,
+    responseType: 'text',
+    validateStatus: () => true,
+    proxy: false
+  })
+  return new Response(data, { status })
 }
 
 export const validatePassword = (data) => auth.isValidPassword(data)
@@ -803,6 +821,19 @@ export const getBidInfo = async (payload: { id: string }): Promise<unknown> => {
   return data.bid
 }
 
+/**
+ * How a session was opened and, if it is served by NEAR AI, the model of the
+ * last reply and whether that reply's signature was verified.
+ */
+export const getSessionTee = async (payload: { sessionId: string }): Promise<SessionTee> => {
+  const sessionId = boundedProxyId(payload?.sessionId, 'Session ID')
+  return proxyFetch<SessionTee>(
+    `/proxy/sessions/${encodeURIComponent(sessionId)}/tee`,
+    {},
+    'session TEE status'
+  )
+}
+
 export const closeSession = async (payload: { sessionId: string }): Promise<unknown> => {
   const sessionId = boundedProxyId(payload?.sessionId, 'Session ID')
   const approved = await confirmNativeAction({
@@ -897,7 +928,8 @@ export const openSession = async (payload: {
             rejectExisting: true
           })
         },
-        'session opening'
+        'session opening',
+        sendSessionOpen
       )
     }
     return await proxyFetch(
@@ -911,7 +943,8 @@ export const openSession = async (payload: {
           rejectExisting: true
         })
       },
-      'session opening'
+      'session opening',
+      sendSessionOpen
     )
   } catch (error) {
     const conflict = parseExistingSessionConflict(error)
