@@ -88,7 +88,7 @@ You do not set anything up. Your node learns from the provider how the model is 
 
 What is different from other chat models:
 
-- **Opening a session can take minutes.** Your node checks NEAR before it locks any MOR, for up to 3 minutes per provider. A session opened with [`POST /proxy/sessions/initiate`](/providers/full/near-backend#which-consumers-can-use-it) is different: its MOR is locked first, and the first prompt waits for the check. Send prompts on it only while its [`teeMode`](/reference/api-endpoints#session-tee-status) is `near-ohttp`. Your node reuses a passed check for one hour, so the next session opens faster. When the hour is over, the next prompt waits for a new check.
+- **Opening a session takes a little longer.** Your node checks NEAR before it locks any MOR. This usually takes about 10 seconds, and at most 3 minutes per provider. A session opened with [`POST /proxy/sessions/initiate`](/providers/full/near-backend#which-consumers-can-use-it) is different: its MOR is locked first, and the first prompt waits for the check. Send prompts on it only while its [`teeMode`](/reference/api-endpoints#session-tee-status) is `near-ohttp`. Your node reuses a passed check for one hour, so the next session opens faster. When the hour is over, the next prompt waits for a new check.
 - **Chat completions only.** Audio, embeddings, Decisions, video and agent tools are refused.
 - **Media must be inside the request.** Every `image_url`, `audio_url` or `video_url` must be a `data:` URL. A web link is refused with `400`, because NEAR would have to download it and the link would leave the TEE.
 - **Only tools of type `function`.** Other types are refused with `400`, because NEAR would run them itself and could send your text to another service.
