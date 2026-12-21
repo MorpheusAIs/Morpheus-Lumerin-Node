@@ -2058,13 +2058,23 @@ func (s *BlockchainService) tryOpenSession(ctx context.Context, bid *structs.Bid
 			log.Warnf("NEAR relay of provider %s cannot be used: %s", bid.Provider, err)
 			return common.Hash{}, "", true, fmt.Errorf("NEAR relay: %w", err)
 		}
-		// Also for a provider that relayed the model before while its tee tag is
-		// missing or could not be read: what is not relayed is attested.
-		isTeeSession = true
-		teeMode = sessionrepo.TeeModeSecretVM
 		if relayed {
 			log.Infof("NEAR verified through the relay of provider %s", bid.Provider)
+			isTeeSession = true
 			relay, teeMode = nearrelay.Scheme, nearrelay.Scheme
+		} else {
+			// The caller reads the tags only when it attests, so a model that is
+			// not known as tee has them read here.
+			var tags []string
+			var tagsErr error
+			if !isTeeSession {
+				model, err := s.modelRegistry.GetModelById(ctx, bid.ModelAgentId)
+				if err == nil {
+					tags = model.Tags
+				}
+				tagsErr = err
+			}
+			isTeeSession, teeMode = notRelayedTeeMode(isTeeSession, tags, tagsErr)
 		}
 	}
 
@@ -2137,6 +2147,19 @@ func (s *BlockchainService) tryOpenSession(ctx context.Context, bid *structs.Bid
 	return hash, source, false, nil
 }
 
+// notRelayedTeeMode decides how a session is opened when the provider does not
+// relay a model that it may relay: a TEE one, or one it relayed before. tags and
+// tagsErr are a fresh read of the model's tags. A model with the tee tag, or
+// whose tags cannot be read, is attested. One without the tag is an ordinary
+// session, and its mode keeps the relay record from forcing its prompts through
+// a relay.
+func notRelayedTeeMode(isTeeSession bool, tags []string, tagsErr error) (bool, string) {
+	if isTeeSession || tagsErr != nil || IsTeeModel(tags) {
+		return true, sessionrepo.TeeModeSecretVM
+	}
+	return false, sessionrepo.TeeModeNone
+}
+
 // modelHealthClass is the consumer-side classification of a provider's model
 // health self-report, used by the session health policy.
 type modelHealthClass int
@@ -2164,15 +2187,19 @@ const (
 // healthcheck pong) to its consumer-side class for the given model, along
 // with the raw reported status (empty when the model has no report).
 //
-// A model behind a NEAR relay is reported as tee_unverified, so that a build
-// that cannot use the relay skips it. canRelay makes its real status count.
+// A model that the provider serves only through a NEAR relay carries a relay
+// mark. canRelay makes its status count; without it the model is blocked as
+// tee_unverified.
 func classifyModelHealth(models []system.ModelHealthReport, modelID common.Hash, canRelay bool) (modelHealthClass, string) {
 	for _, report := range models {
 		if !strings.EqualFold(report.ModelID, modelID.Hex()) {
 			continue
 		}
 		status := report.Status
-		if canRelay && report.RelayStatus != "" {
+		if report.RelayStatus != "" {
+			if !canRelay {
+				return modelHealthBlocked, system.ModelHealthStatusTeeUnverified
+			}
 			status = report.RelayStatus
 		}
 		switch status {

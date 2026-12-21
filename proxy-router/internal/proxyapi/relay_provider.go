@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/aiengine"
@@ -23,6 +24,10 @@ import (
 // The provider side of a NEAR relay. The consumer verifies NEAR and encrypts to
 // it, and this node forwards bytes it cannot read. It neither verifies NEAR nor
 // sees an error that NEAR answers inside OHTTP.
+//
+// Only a NEAR model whose model has the tee tag on chain is served this way. A
+// NEAR model without the tag is an ordinary model: the node reads its content
+// and sends it to NEAR with the NEAR key, without NEAR's encryption.
 
 const (
 	// relayFrameSize is the largest piece of an answer sent in one frame.
@@ -32,14 +37,21 @@ const (
 	relayAnonymousTimeout = time.Minute
 	relaySessionTimeout   = 30 * time.Minute
 
+	// teeTagTTL is how long a reading of a model's tags is used. A session
+	// request reads them again in any case. After a read that failed, the next
+	// one waits teeTagRetry. teeTagReadTimeout bounds one read.
+	teeTagTTL         = 10 * time.Minute
+	teeTagRetry       = 30 * time.Second
+	teeTagReadTimeout = 3 * time.Second
+
 	// nearRelayOnly is how a consumer tells ErrNearRelayOnly from other refusals,
 	// so released versions depend on these words.
 	nearRelayOnly = "served only through a NEAR relay"
 )
 
 var (
-	// ErrNearRelayOnly refuses everything a NEAR model must not be used for:
-	// its content would arrive in the clear.
+	// ErrNearRelayOnly refuses everything a model served only through a NEAR
+	// relay must not be used for: its content would arrive in the clear.
 	ErrNearRelayOnly  = errors.New("this model is " + nearRelayOnly + ": open a new session with a MorpheusUI or proxy-router release that supports NEAR")
 	ErrNotNearRelay   = errors.New("this model is not served through a NEAR relay")
 	ErrNoNearRelay    = errors.New("this provider serves no NEAR relay model")
@@ -59,24 +71,124 @@ func newRelayClient() *http.Client {
 	}
 }
 
-// nearModels returns the NEAR relay models of the live models config.
-func (s *ProxyReceiver) nearModels() map[common.Hash]config.ModelConfig {
+// relayOnlyModels returns the models of the live models config that this node
+// serves only through a NEAR relay. It answers at once from the tags it has
+// read, and a model whose tags it has not read yet counts as relay-only. The
+// pong uses it, so it never waits for the chain.
+func (s *ProxyReceiver) relayOnlyModels(ctx context.Context) map[common.Hash]config.ModelConfig {
 	if s.modelConfigLoader == nil {
 		return nil
 	}
 	models := make(map[common.Hash]config.ModelConfig)
 	ids, cfgs := s.modelConfigLoader.GetAll()
 	for i, cfg := range cfgs {
-		if cfg.ApiType == aiengine.API_TYPE_NEAR_RELAY {
+		if cfg.ApiType == aiengine.API_TYPE_NEAR_RELAY && s.teeTagged(ctx, ids[i], teeTagTTL, false) {
 			models[ids[i]] = cfg
 		}
 	}
 	return models
 }
 
+// relayOnly returns the models-config entry of a model that this node serves
+// only through a NEAR relay. That is a NEAR model whose model has the tee tag on
+// chain, or whose tags cannot be read. It waits for a due read of the tags until
+// ctx ends. With fresh the tags are read again even if a reading is in use, so
+// that a tee tag added on chain counts at once.
+func (s *ProxyReceiver) relayOnly(ctx context.Context, modelID common.Hash, fresh bool) (config.ModelConfig, bool) {
+	cfg, ok := s.configuredModel(modelID)
+	if !ok || cfg.ApiType != aiengine.API_TYPE_NEAR_RELAY {
+		return config.ModelConfig{}, false
+	}
+	maxAge := teeTagTTL
+	if fresh {
+		maxAge = 0
+	}
+	return cfg, s.teeTagged(ctx, modelID, maxAge, true)
+}
+
+// isNearModel reports whether models-config serves the model from NEAR, with
+// or without the relay. Such a model has no SecretVM backend.
 func (s *ProxyReceiver) isNearModel(modelID common.Hash) bool {
-	_, ok := s.nearModels()[modelID]
-	return ok
+	cfg, ok := s.configuredModel(modelID)
+	return ok && cfg.ApiType == aiengine.API_TYPE_NEAR_RELAY
+}
+
+// teeTagged reports whether the model has the tee tag on chain. A model whose
+// tags were never read counts as tagged.
+func (s *ProxyReceiver) teeTagged(ctx context.Context, modelID common.Hash, maxAge time.Duration, wait bool) bool {
+	tee, known := s.teeTags.read(ctx, s.modelTagsProvider, modelID, maxAge, wait)
+	return tee || !known
+}
+
+// teeTagCache remembers for every model whether its tags carry the tee tag. It
+// is safe for concurrent use, and its zero value is empty.
+type teeTagCache struct {
+	mu       sync.Mutex
+	readings map[common.Hash]teeTagReading
+}
+
+type teeTagReading struct {
+	tee     bool
+	known   bool          // tee comes from a read
+	at      time.Time     // of that read
+	failed  time.Time     // of the last read that failed
+	pending chan struct{} // closed when the read under way ends; nil without one
+}
+
+// read returns whether the model's tags carry the tee tag, and whether that is
+// known. A reading is used for maxAge, and an earlier one counts when a new
+// read fails. One read of a model runs at a time, apart from the request that
+// starts it: a request that ends early, for example because the peer closed
+// the connection, cannot cut it short. With wait, read waits for a read when
+// its reading is older than maxAge, until ctx ends. Otherwise it answers at once
+// from the last reading.
+func (c *teeTagCache) read(ctx context.Context, provider ModelTagsProvider, modelID common.Hash, maxAge time.Duration, wait bool) (tee, known bool) {
+	if provider == nil {
+		return false, false
+	}
+	c.mu.Lock()
+	r := c.readings[modelID]
+	now := time.Now()
+	fresh := r.known && now.Sub(r.at) < maxAge
+	if r.pending == nil && !fresh && now.Sub(r.failed) >= teeTagRetry {
+		if c.readings == nil {
+			c.readings = make(map[common.Hash]teeTagReading)
+		}
+		r.pending = make(chan struct{})
+		c.readings[modelID] = r
+		go c.update(context.WithoutCancel(ctx), provider, modelID, now, r.pending)
+	}
+	c.mu.Unlock()
+
+	if !wait || fresh || r.pending == nil {
+		return r.tee, r.known
+	}
+	select {
+	case <-r.pending:
+	case <-ctx.Done():
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	r = c.readings[modelID]
+	return r.tee, r.known
+}
+
+// update reads the tags of a model and records the reading. A read that fails
+// keeps the earlier reading.
+func (c *teeTagCache) update(ctx context.Context, provider ModelTagsProvider, modelID common.Hash, start time.Time, pending chan struct{}) {
+	ctx, cancel := context.WithTimeout(ctx, teeTagReadTimeout)
+	defer cancel()
+	tags, err := provider.GetModelTags(ctx, modelID)
+
+	c.mu.Lock()
+	r := c.readings[modelID]
+	r.failed, r.pending = start, nil
+	if err == nil {
+		r = teeTagReading{tee: hasTeeTag(tags), known: true, at: start}
+	}
+	c.readings[modelID] = r
+	c.mu.Unlock()
+	close(pending)
 }
 
 // configuredModel returns the models-config entry of a model.
@@ -91,28 +203,29 @@ func (s *ProxyReceiver) configuredModel(modelID common.Hash) (config.ModelConfig
 	return config.ModelConfig{}, false
 }
 
-// withRelayMarks marks every NEAR model of models-config in the pong. The real
-// health status moves to RelayStatus and Status becomes tee_unverified, which
-// makes a consumer that knows nothing of NEAR relays skip the model.
-func (s *ProxyReceiver) withRelayMarks(reports []system.ModelHealthReport) []system.ModelHealthReport {
-	unreported := s.nearModels()
+// withRelayMarks marks in the pong every model that this node serves only
+// through a NEAR relay: RelayStatus repeats its status, which stays the real
+// one. A consumer that can use the relay opens the session through it. A
+// consumer that knows nothing of relays asks for an ordinary session, which
+// this node refuses.
+func (s *ProxyReceiver) withRelayMarks(ctx context.Context, reports []system.ModelHealthReport) []system.ModelHealthReport {
+	unreported := s.relayOnlyModels(ctx)
 	out := make([]system.ModelHealthReport, 0, len(reports)+len(unreported))
 	for _, report := range reports {
 		id := common.HexToHash(report.ModelID)
 		if _, ok := unreported[id]; ok {
 			report.RelayStatus = report.Status
-			report.Status = system.ModelHealthStatusTeeUnverified
 			delete(unreported, id)
 		}
 		out = append(out, report)
 	}
-	// Health checks are off, or have not reached the model yet.
+	// Health checks are off, or have not reached the model yet. The row tells
+	// consumers of the relay; the model was never checked.
 	for id := range unreported {
 		out = append(out, system.ModelHealthReport{
 			ModelID:     id.Hex(),
-			Status:      system.ModelHealthStatusTeeUnverified,
+			Status:      system.ModelHealthStatusSkipped,
 			RelayStatus: system.ModelHealthStatusSkipped,
-			LastChecked: time.Now().Unix(),
 		})
 	}
 	return out
@@ -120,7 +233,7 @@ func (s *ProxyReceiver) withRelayMarks(reports []system.ModelHealthReport) []sys
 
 // networkRelayDescribe answers, signed, whether this provider relays a model to
 // NEAR and under which NEAR model id.
-func (s *MORRPCController) networkRelayDescribe(_ context.Context, msg m.RPCMessage, sendResponse SendResponse, sourceLog lib.ILogger) error {
+func (s *MORRPCController) networkRelayDescribe(ctx context.Context, msg m.RPCMessage, sendResponse SendResponse, sourceLog lib.ILogger) error {
 	var req m.RelayDescribeReq
 	if err := json.Unmarshal(msg.Params, &req); err != nil {
 		return lib.WrapError(ErrUnmarshal, err)
@@ -132,12 +245,11 @@ func (s *MORRPCController) networkRelayDescribe(_ context.Context, msg m.RPCMess
 	// A signed "no" sends the consumer on in the ordinary way, so it is given only
 	// for a model that this node serves. A node can lose the entry of its NEAR model,
 	// for example when models-config cannot be read.
-	cfg, ok := s.service.configuredModel(req.ModelID)
-	if !ok {
+	if _, ok := s.service.configuredModel(req.ModelID); !ok {
 		return ErrModelNotServed
 	}
 	descriptor := m.RelayDescriptor{Nonce: req.Nonce, ModelID: req.ModelID}
-	if cfg.ApiType == aiengine.API_TYPE_NEAR_RELAY {
+	if cfg, ok := s.service.relayOnly(ctx, req.ModelID, false); ok {
 		descriptor.Scheme = nearrelay.Scheme
 		descriptor.Upstream = cfg.ModelName
 	}
@@ -153,7 +265,7 @@ func (s *MORRPCController) networkRelayDescribe(_ context.Context, msg m.RPCMess
 // networkRelay forwards an OHTTP request without the provider's key. The
 // consumer verifies NEAR with it, mostly before a session exists.
 func (s *MORRPCController) networkRelay(ctx context.Context, msg m.RPCMessage, sendResponse SendResponse, sourceLog lib.ILogger) error {
-	if len(s.service.nearModels()) == 0 {
+	if len(s.service.relayOnlyModels(ctx)) == 0 {
 		return ErrNoNearRelay
 	}
 	var req m.RelayReq
@@ -195,7 +307,7 @@ func (s *MORRPCController) sessionRelay(ctx context.Context, msg m.RPCMessage, s
 	if !s.morRpc.VerifySignature(req, sig, pubKeyHex, sourceLog) {
 		return errors.New("invalid signature")
 	}
-	cfg, ok := s.service.nearModels()[session.ModelID()]
+	cfg, ok := s.service.relayOnly(ctx, session.ModelID(), false)
 	if !ok {
 		return ErrNotNearRelay
 	}

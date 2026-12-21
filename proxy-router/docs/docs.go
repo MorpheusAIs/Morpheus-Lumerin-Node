@@ -5692,7 +5692,7 @@ const docTemplate = `{
                     "example": "z-ai/glm-5.3-flash"
                 },
                 "teeMode": {
-                    "description": "TeeMode is how the session was opened: near-ohttp, secretvm, none for one opened with POST /proxy/sessions/initiate in the ordinary way, without a TEE check, or empty when unknown or not a TEE session",
+                    "description": "TeeMode is how the session was opened: near-ohttp, secretvm, none for one opened in the ordinary way, without a TEE check (with POST /proxy/sessions/initiate, or on a model without the tee tag that the provider relayed before), or empty when unknown or not a TEE session",
                     "type": "string",
                     "example": "near-ohttp"
                 }
@@ -7062,7 +7062,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "relayStatus": {
-                    "description": "RelayStatus marks a NEAR relay model and is set only in the pong. It holds\nthe model's real status there, while Status is tee_unverified, so that a\nconsumer without a NEAR client skips the model.",
+                    "description": "RelayStatus marks a model that the provider serves only through a NEAR\nrelay, and is set only in the pong, where it repeats Status. A consumer\nthat can use the relay opens the session through it. A release with NEAR\nsupport that cannot use it skips the model. Older releases ignore the\nfield, try the bid and fail before any MOR is locked.",
                     "type": "string"
                 },
                 "status": {

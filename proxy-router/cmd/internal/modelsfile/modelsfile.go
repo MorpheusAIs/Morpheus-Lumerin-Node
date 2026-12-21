@@ -35,7 +35,7 @@ func Load(path string) ([]Entry, error) {
 			return nil, fmt.Errorf("invalid models config V2 format: %w", err)
 		}
 		for _, m := range v2.Models {
-			entries = append(entries, Entry{ID: m.ID, Cfg: m.ModelConfig})
+			entries = append(entries, Entry{ID: m.ID, Cfg: config.PinNearURL(m.ModelConfig)})
 		}
 	} else {
 		var legacy config.ModelConfigs
@@ -43,7 +43,7 @@ func Load(path string) ([]Entry, error) {
 			return nil, fmt.Errorf("invalid models config: %w", err)
 		}
 		for id, cfg := range legacy {
-			entries = append(entries, Entry{ID: id, Cfg: cfg})
+			entries = append(entries, Entry{ID: id, Cfg: config.PinNearURL(cfg)})
 		}
 	}
 

@@ -10,7 +10,9 @@ import (
 const (
 	// TeeModeSecretVM: the provider itself runs in an attested SecretVM.
 	TeeModeSecretVM = "secretvm"
-	// TeeModeNone: opened by hand in the ordinary way, without a TEE check.
+	// TeeModeNone: opened in the ordinary way, without a TEE check. That is a
+	// session opened by hand, or one on a model without the tee tag that the
+	// provider relayed before.
 	TeeModeNone = "none"
 )
 

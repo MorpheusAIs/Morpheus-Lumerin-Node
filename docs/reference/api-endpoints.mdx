@@ -3,7 +3,7 @@ title: "API endpoints (selected)"
 description: "Hand-picked, prose-explained endpoints of the proxy-router HTTP API. Full schema lives in the repo at proxy-router/docs/swagger.yaml."
 audience: ["developer", "prosumer", "provider-full", "provider-resale"]
 product: ["proxy-router"]
-last_verified: "2026-12-04"
+last_verified: "2026-12-20"
 source: "docs/proxy-router-api-endpoints.md"
 ---
 
@@ -340,7 +340,7 @@ curl 'http://localhost:8082/proxy/sessions/0x…/tee' \
 
 | Field | Meaning |
 |-------|---------|
-| `teeMode` | `near-ohttp`: opened through a NEAR relay. `secretvm`: opened the regular way, with a check of the provider's SecretVM. `none`: opened with [`POST /proxy/sessions/initiate`](/providers/full/near-backend#which-consumers-can-use-it) in the ordinary way, without a TEE check. Empty: not a TEE session, or this node does not know, for example because another device or an older release opened it. Only with `near-ohttp` do the prompts go through NEAR |
+| `teeMode` | `near-ohttp`: opened through a NEAR relay. `secretvm`: opened the regular way, with a check of the provider's SecretVM. `none`: opened in the ordinary way, without a TEE check: with [`POST /proxy/sessions/initiate`](/providers/full/near-backend#which-consumers-can-use-it), or on a model without the `tee` tag that the provider relayed before. Empty: not a TEE session, or this node does not know, for example because another device or an older release opened it. Only with `near-ohttp` do the prompts go through NEAR |
 | `servedModel` | The NEAR model id of the last answer. Only on a NEAR session, and only after the first answer |
 | `lastReply.id` | The completion id of the last answer. Absent while the receipt is `pending` |
 | `lastReply.receipt` | `pending`, `verified`, `unverified` (no receipt could be checked, or the node stopped before the check ended) or `failed` (the receipt is wrong) |

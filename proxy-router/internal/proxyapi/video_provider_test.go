@@ -155,8 +155,8 @@ type videoHarnessOpts struct {
 }
 
 // videoTestChainSessions is the receiver's BidGetter that can also read a
-// session from the chain (videoSessionReader). A sender's SessionService answers
-// GetBidByID only.
+// session from the chain (videoSessionReader), and its ModelTagsProvider. A
+// sender's SessionService answers GetBidByID only.
 type videoTestChainSessions struct {
 	SessionService
 	mu      sync.Mutex
@@ -164,6 +164,8 @@ type videoTestChainSessions struct {
 	bid     *structs.Bid
 	err     error
 	reads   int
+	tags    []string // of every model
+	tagsErr error
 }
 
 func (c *videoTestChainSessions) GetBidByID(context.Context, common.Hash) (*structs.Bid, error) {
@@ -171,6 +173,15 @@ func (c *videoTestChainSessions) GetBidByID(context.Context, common.Hash) (*stru
 		return nil, errors.New("not used by video jobs")
 	}
 	return c.bid, nil
+}
+
+func (c *videoTestChainSessions) GetModelTags(ctx context.Context, _ common.Hash) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err // as an RPC client does
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.tags, c.tagsErr
 }
 
 func (c *videoTestChainSessions) GetSession(_ context.Context, _ common.Hash) (*structs.Session, error) {

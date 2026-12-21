@@ -3,7 +3,7 @@ title: "models-config.json"
 description: "How the proxy-router maps on-chain model IDs to backend HTTP endpoints: the apiType transport adapter, the optional apiStack backend preset (OpenAI, vLLM, SGLang, llama.cpp, Ollama, Venice, OpenRouter, LiteLLM, Anthropic, Gemini) that declares the advertised API, the declared capabilities override, the Prodia / Hyperbolic image adapters, and the BytePlus ModelArk / Renderful video job adapters; when apiStack is omitted the backend API and the model's capabilities are detected at runtime (service-endpoint probes, never inference requests, one hop through LiteLLM), with every capability carrying its evidence."
 audience: ["provider-full", "provider-resale", "developer"]
 product: ["proxy-router"]
-last_verified: "2026-10-20"
+last_verified: "2026-12-20"
 source: "docs/models-config.json.md"
 ---
 
@@ -15,10 +15,10 @@ source: "docs/models-config.json.md"
 |-------|----------|-------|
 | `modelId` | yes | The on-chain model id (32-byte hex) |
 | `modelName` | yes | Human-readable name. For `byteplus-video` and `renderful`, the vendor's model id, which also sets the job limits (see [Video models](#video-models)) |
-| `apiType` | yes | Transport adapter the proxy-router speaks to the backend: `openai` (any OpenAI-compatible chat/completions endpoint), `claudeai` (Anthropic Messages), `prodia-sd`, `prodia-sdxl`, `prodia-v2`, `hyperbolic-sd` (image generation), `decisions` (TypeSafe Decisions / System One, see the note under the example below), `byteplus-video` and `renderful` (hosted video jobs, see [Video models](#video-models)), `near-relay` (a NEAR AI Cloud TEE chat model that consumers verify and encrypt to themselves, see [NEAR relay models](#near-relay-models)) |
+| `apiType` | yes | Transport adapter the proxy-router speaks to the backend: `openai` (any OpenAI-compatible chat/completions endpoint), `claudeai` (Anthropic Messages), `prodia-sd`, `prodia-sdxl`, `prodia-v2`, `hyperbolic-sd` (image generation), `decisions` (TypeSafe Decisions / System One, see the note under the example below), `byteplus-video` and `renderful` (hosted video jobs, see [Video models](#video-models)), `near-relay` (a NEAR AI Cloud chat model; with the `tee` tag on chain, consumers verify NEAR and encrypt to it themselves, see [NEAR relay models](#near-relay-models)) |
 | `apiStack` | optional | Backend API preset advertised to consumers: `openai`, `vllm`, `sglang`, `llamacpp`, `ollama`, `venice`, `openrouter`, `litellm`, `anthropic`, `gemini`. Never selects the adapter; its required `apiType` is listed under [API presets](#api-presets). On a mismatch or an unknown preset the proxy-router logs an error and ignores `apiStack` for that model (the model is still served and its backend API is detected at runtime, as if `apiStack` were omitted). When omitted, the backend API is detected at runtime — see [Detection](#detection) |
 | `modelFamily` | optional | Canonical model family used to pick reasoning-control bindings. Families with bindings: `qwen3`, `qwen3.5`, `qwq`, `deepseek-v3.1`, `deepseek-r1`, `phi-4-reasoning`, `gpt-oss`, `glm`, `granite`, `hunyuan`, `seed-oss`, `nemotron`, `cogito`, `hermes` (Hermes 4 only), `mimo` (MiMo-V2 only), `olmo` (Olmo 3 Think always-on), `claude`, `o-series`, `gemini`, `gemma` (Gemma 4 members only), `kimi` (Kimi K2.5 / K2.6 hybrid; K2.7-Code and K3 always-on), `minimax` (MiniMax-M2 and M2.x always-on; MiniMax-M3 hybrid via `thinking_mode`; Text-01 and M1 none), `exaone` (EXAONE 4.x hybrid; EXAONE Deep always-on). For `gemma`, `kimi`, `minimax`, `exaone`, `hermes`, `mimo`, `olmo` and `nemotron` the member is detected from the model id the backend reports, or from `modelName` when it reports none, so `modelFamily` alone does not select those bindings. Any other value (or an inferred label such as `llama`, `mistral`, `phi`, `magistral`, `arcee`) is accepted and reported as the `api` block's `modelFamily` without reasoning bindings. Inferred from `modelName` when omitted. Detection never overrides an explicit value; it only fills an empty one |
-| `apiUrl` | yes | Full backend URL including the endpoint path. For `byteplus-video` and `renderful`, the vendor's API base instead (see [Video models](#video-models)) |
+| `apiUrl` | yes | Full backend URL including the endpoint path. For `byteplus-video` and `renderful`, the vendor's API base instead (see [Video models](#video-models)). Ignored for `near-relay`: the node always uses `https://cloud-api.near.ai/v1/chat/completions` |
 | `apiKey` | optional | Backend API key (resale providers usually need this) |
 | `capabilities` | optional | Facts about the model as served that you state instead of letting detection find them: `context`, `maxOutput`, `modalities`, `tools`, `structured`, `webSearch`, `embeddings`. Each declared field wins over every other source and is published with evidence `declared`; see [Declared capabilities](#declared-capabilities) |
 | `concurrentSlots` | optional | Distinct concurrent chats your backend can handle for **this** model |
@@ -435,7 +435,7 @@ Models without `apiStack` (such as `llama2` below) get a detected `api` block.
 
 ## NEAR relay models
 
-`apiType` `near-relay` serves a chat model that runs in the TEEs of NEAR AI Cloud. The consumer's node verifies NEAR and encrypts the prompts for it. Your node forwards bytes it cannot read, so it needs no TEE.
+`apiType` `near-relay` serves a chat model of NEAR AI Cloud. If the on-chain model carries the `tee` tag, the consumer's node verifies NEAR's TEEs and encrypts the prompts for the model inside them. Your node forwards bytes it cannot read, so it needs no TEE.
 
 ```json
 {
@@ -447,9 +447,10 @@ Models without `apiStack` (such as `llama2` below) get a detected `api` block.
 }
 ```
 
-- `modelName` is the NEAR model id, spelled exactly as in NEAR's model list.
-- `apiUrl` must be the URL above. It is used for the node's own health check and the operator's own local chat. Consumer traffic goes to a NEAR address that is built into the node.
-- **On chain:** the model must carry the `tee` tag. Without it consumers skip the bid.
+- `modelName` is the NEAR model id, spelled exactly as in NEAR's model list, not an alias. With the `tee` tag an alias makes the model `tee_unverified`, because consumers cannot verify it.
+- `apiUrl` is required, but ignored. The node always uses `https://cloud-api.near.ai/v1/chat/completions`, which is built in, for its health check, for the operator's own local chat, and for the prompts of a model without the `tee` tag. Another URL only gets a warning in the log. Relayed traffic goes to another NEAR address that is built into the node.
+- **On chain, with the `tee` tag:** the model is served only through the relay. Consumers need a release with NEAR support.
+- **On chain, without the `tee` tag:** an ordinary model. The node sends the prompts to NEAR with your API key, without NEAR's encryption, so it can read them. Every consumer release can use it.
 - `apiStack` is ignored with a log line, and the backend API is not [detected](#detection). Use [`capabilities`](#declared-capabilities) to publish facts about the model.
 - Chat completions only.
 - The same NEAR URL with `apiType: "openai"` is ordinary resale. The node then sees the prompts, and the model is not a TEE model.

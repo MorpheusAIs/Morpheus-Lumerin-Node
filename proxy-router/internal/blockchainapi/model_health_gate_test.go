@@ -1,9 +1,11 @@
 package blockchainapi
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
+	sessionrepo "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/repositories/session"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/system"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
@@ -55,7 +57,7 @@ func TestClassifyModelHealth(t *testing.T) {
 		{"unhealthy is blocked", []system.ModelHealthReport{{ModelID: modelID.Hex(), Status: system.ModelHealthStatusUnhealthy}}, modelHealthBlocked, system.ModelHealthStatusUnhealthy},
 		{"tee_unverified is blocked", []system.ModelHealthReport{{ModelID: modelID.Hex(), Status: system.ModelHealthStatusTeeUnverified}}, modelHealthBlocked, system.ModelHealthStatusTeeUnverified},
 		{"no_model_configured is blocked", []system.ModelHealthReport{{ModelID: modelID.Hex(), Status: system.ModelHealthStatusNoModel}}, modelHealthBlocked, system.ModelHealthStatusNoModel},
-		{"NEAR relay is blocked without a NEAR client", []system.ModelHealthReport{{ModelID: modelID.Hex(), Status: system.ModelHealthStatusTeeUnverified, RelayStatus: system.ModelHealthStatusHealthy}}, modelHealthBlocked, system.ModelHealthStatusTeeUnverified},
+		{"NEAR relay is blocked without a NEAR client", []system.ModelHealthReport{{ModelID: modelID.Hex(), Status: system.ModelHealthStatusHealthy, RelayStatus: system.ModelHealthStatusHealthy}}, modelHealthBlocked, system.ModelHealthStatusTeeUnverified},
 	}
 
 	for _, tt := range tests {
@@ -64,6 +66,25 @@ func TestClassifyModelHealth(t *testing.T) {
 			require.Equal(t, tt.wantClass, class)
 			require.Equal(t, tt.wantStatus, status)
 		})
+	}
+}
+
+// A provider that may relay a model does not relay it: a model with the tee tag
+// is attested, and one without it opens as an ordinary session.
+func TestNotRelayedTeeMode(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		tags    []string
+		tagsErr error
+		isTee   bool
+		teeMode string
+	}{
+		{"tee tag", []string{"LLM", "tee"}, nil, true, sessionrepo.TeeModeSecretVM},
+		{"no tee tag", []string{"LLM"}, nil, false, sessionrepo.TeeModeNone},
+		{"tags cannot be read", nil, errors.New("rpc down"), true, sessionrepo.TeeModeSecretVM},
+	} {
+		isTee, teeMode := notRelayedTeeMode(false, tc.tags, tc.tagsErr)
+		require.Equal(t, []any{tc.isTee, tc.teeMode}, []any{isTee, teeMode}, tc.name)
 	}
 }
 

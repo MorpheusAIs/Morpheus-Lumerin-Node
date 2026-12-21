@@ -3,7 +3,7 @@ title: "TEE backend verification (Phase 2)"
 description: "How the provider's P-Node cryptographically verifies its backend LLM: full attestation flow, TLS binding, RTMR3 workload replay, GPU/NRAS verification, per-prompt fast verify, and known gaps."
 audience: ["provider-full", "developer"]
 product: ["proxy-router"]
-last_verified: "v7.9.0"
+last_verified: "2026-12-20"
 source: "proxy-router/docs/tee-backend-verification.md"
 ---
 
@@ -238,7 +238,7 @@ TEE verification is enabled **per-model on the blockchain**, not in the local `m
 - On the **provider** side: performs full `AttestBackend` against that model's `apiUrl` host at startup, and runs `FastVerifyBackend` on every inference prompt (see [Per-prompt fast verify](#per-prompt-fast-verify)).
 - On the **consumer** side: runs `VerifyProviderQuick` against the provider's P-Node at session open and on every prompt, refusing to forward inference if attestation fails.
 
-The exception is a model with `apiType: "near-relay"` in `models-config.json`. It needs the `tee` tag too, but both checks above are skipped, because the consumer verifies NEAR AI Cloud instead ([NEAR AI Cloud relay](/providers/full/near-backend)).
+The exception is a model with `apiType: "near-relay"` in `models-config.json`. With the `tee` tag, it is served through a NEAR relay: both checks above are skipped, because the consumer verifies NEAR AI Cloud instead ([NEAR AI Cloud relay](/providers/full/near-backend)). Without the tag, it is an ordinary model.
 
 Tag detection is implemented in `internal/blockchainapi/model_tags.go`:
 

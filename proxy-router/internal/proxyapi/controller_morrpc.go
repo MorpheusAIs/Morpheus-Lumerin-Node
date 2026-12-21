@@ -207,7 +207,7 @@ var (
 	ErrUnsupportedContentEncoding = fmt.Errorf("unsupported content encoding")
 )
 
-func (s *MORRPCController) networkPing(_ context.Context, msg m.RPCMessage, sendResponse SendResponse, sourceLog lib.ILogger) error {
+func (s *MORRPCController) networkPing(ctx context.Context, msg m.RPCMessage, sendResponse SendResponse, sourceLog lib.ILogger) error {
 	var req m.PingReq
 	err := json.Unmarshal(msg.Params, &req)
 	if err != nil {
@@ -224,7 +224,7 @@ func (s *MORRPCController) networkPing(_ context.Context, msg m.RPCMessage, send
 	}
 	if s.service != nil {
 		models = s.service.withVideoGuides(models, sourceLog)
-		models = s.service.withRelayMarks(models)
+		models = s.service.withRelayMarks(ctx, models)
 	}
 
 	res, err := s.morRpc.PongResponce(msg.ID, s.prKey, req.Nonce, config.BuildVersion, models)
@@ -755,13 +755,14 @@ func (s *MORRPCController) processStreamedAudioFile(ctx context.Context, session
 }
 
 // isSessionValid is the check of every method that carries content this node
-// reads. A NEAR model must not get any: its content is for NEAR alone.
+// reads. A model served only through a NEAR relay must not get any: its content
+// is for NEAR alone.
 func (s *MORRPCController) isSessionValid(ctx context.Context, sessionID common.Hash, reqTimestamp uint64) (*sessionrepo.SessionModel, error) {
 	session, err := s.activeSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	if s.service.isNearModel(session.ModelID()) {
+	if _, ok := s.service.relayOnly(ctx, session.ModelID(), false); ok {
 		return nil, ErrNearRelayOnly
 	}
 	return session, nil

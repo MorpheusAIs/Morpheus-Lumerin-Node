@@ -36,7 +36,8 @@ const (
 	// ModelHealthStatusTeeUnverified marks a TEE-tagged model whose backend
 	// TEE self-attestation failed (or never succeeded) on this provider.
 	// Session requests for the model would be rejected, so it is reported
-	// separately from a plain backend probe failure.
+	// separately from a plain backend probe failure. A TEE-tagged NEAR model
+	// gets it when NEAR does not serve the model in its own TEE.
 	ModelHealthStatusTeeUnverified = "tee_unverified"
 	// ModelHealthStatusDegraded marks a model that is serving but at reduced
 	// capacity: emitted when a health probe fails with HTTP 429 (upstream
@@ -92,9 +93,11 @@ type ModelHealthReport struct {
 	// defaults and the quote weights a consumer needs before it opens a
 	// session. Absent for every other model.
 	Video *videojob.Guide `json:"video,omitempty"`
-	// RelayStatus marks a NEAR relay model and is set only in the pong. It holds
-	// the model's real status there, while Status is tee_unverified, so that a
-	// consumer without a NEAR client skips the model.
+	// RelayStatus marks a model that the provider serves only through a NEAR
+	// relay, and is set only in the pong, where it repeats Status. A consumer
+	// that can use the relay opens the session through it. A release with NEAR
+	// support that cannot use it skips the model. Older releases ignore the
+	// field, try the bid and fail before any MOR is locked.
 	RelayStatus string `json:"relayStatus,omitempty"`
 }
 

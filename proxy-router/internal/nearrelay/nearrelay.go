@@ -12,6 +12,9 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 )
 
+// ApiType is the apiType of a NEAR model in models-config.
+const ApiType = "near-relay"
+
 // Everything here is compiled in on purpose: no environment variable or config
 // field may reach a host or a URL that content or a key is sent to.
 const (

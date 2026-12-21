@@ -3,7 +3,7 @@ title: "Consumer troubleshooting"
 description: "The most common consumer-side problems and their fixes."
 audience: ["consumer"]
 product: ["proxy-router", "ui-desktop"]
-last_verified: "2026-09-25"
+last_verified: "2026-12-20"
 ---
 
 This page focuses on consumer-side symptoms. For provider-side or deeper proxy-router operational issues, see the full [Reference: troubleshooting](/reference/troubleshooting).
@@ -51,7 +51,8 @@ Some `tee` models are [served through NEAR](/consumers/chat#models-served-throug
 | `supports chat completions only` | Audio, embeddings, Decisions, video or agent tools on a NEAR session | Use another model for them |
 | `the verified model did not sign the last reply` | The receipt of the last answer is wrong, so the session is blocked. This stays so after a restart | Do not trust that answer. Close the session and open a new one |
 | `no longer serves this model through a NEAR relay` | The provider changed its setup | Close the session and open a new one |
-| `which this app does not support`, `served only through a NEAR relay`, or `tee_unverified` for a NEAR model | This app or release has no NEAR support. Mobile apps have none yet | Use an up-to-date MorpheusUI or proxy-router. If yours is up to date, close the session and open a new one. Continue an open session only [on the device that opened it](/consumers/chat#use-the-session-on-one-device) |
+| `which this app does not support` or `served only through a NEAR relay`, or `TEE attestation failed` for a model served through NEAR | This app or release has no NEAR support. Mobile apps have none yet. A release without it checks the provider as a SecretVM, which a NEAR relay provider need not be | Use an up-to-date MorpheusUI or proxy-router. If yours is up to date, close the session and open a new one. Continue an open session only [on the device that opened it](/consumers/chat#use-the-session-on-one-device) |
+| `tee_unverified` for a NEAR model | The provider reports that NEAR does not run this model in its own TEE. In a mobile app it can also mean that the app has no NEAR support yet. It can also follow a change of the model's `tee` tag on chain in the last 10 minutes | Use another provider or model, or try again in 10 minutes |
 
 A slow open is not an error: the check can take up to 3 minutes for each provider. The log of your node says which check failed.
 

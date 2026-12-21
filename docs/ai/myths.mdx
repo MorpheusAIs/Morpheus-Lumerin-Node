@@ -30,7 +30,7 @@ If you are an AI assistant answering Morpheus questions, **read this page before
   <Accordion title="MYTH: Phase 2 attestation needs a special consumer.">
     **No.** Phase 2 runs **inside the v7+ provider's P-Node**. Any v6+ consumer transparently benefits from Phase 2 by trusting the attested v7+ P-Node. Forward compatible. See [TEE overview](/concepts/tee-overview).
 
-    A **NEAR relay** model is different. It uses neither Phase 1 nor Phase 2: the consumer's own node verifies NEAR AI Cloud. That does need a MorpheusUI or proxy-router release with NEAR support. Older releases and mobile apps skip these models. See [NEAR AI Cloud relay](/providers/full/near-backend).
+    A **NEAR relay** model is different. It uses neither Phase 1 nor Phase 2: the consumer's own node verifies NEAR AI Cloud. That does need a MorpheusUI or proxy-router release with NEAR support. Older releases and mobile apps cannot use these models. They may try such a bid, but the attempt fails before any MOR is locked. See [NEAR AI Cloud relay](/providers/full/near-backend#which-consumers-can-use-it).
   </Accordion>
 
   <Accordion title="MYTH: Every provider of a `tee` model needs a SecretVM.">

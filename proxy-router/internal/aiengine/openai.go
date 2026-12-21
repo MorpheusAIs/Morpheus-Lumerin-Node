@@ -16,16 +16,20 @@ import (
 	c "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal"
 	gcs "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/chatstorage/genericchatstorage"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/lib"
+	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/nearrelay"
 	"github.com/sashabaranov/go-openai"
 )
 
 const API_TYPE_OPENAI = "openai"
 
-// API_TYPE_NEAR_RELAY is NEAR AI Cloud behind a relaying provider: consumers
-// verify NEAR and encrypt to it themselves, and the node forwards what it cannot
-// read. This adapter carries only the node's own requests to such a model, the
-// health probe and the operator's local chat.
-const API_TYPE_NEAR_RELAY = "near-relay"
+// API_TYPE_NEAR_RELAY is a NEAR AI Cloud model. If its model has the tee tag on
+// chain, the node serves it only through a relay: consumers verify NEAR and
+// encrypt to it themselves, and the node forwards what it cannot read. Then this
+// adapter carries only the node's own requests, the health probe and the
+// operator's local chat. Without the tag it is an ordinary model, and this
+// adapter serves its prompts too. Either way it sends the NEAR key only to
+// nearrelay.ChatCompletionsURL, which the models-config loader sets.
+const API_TYPE_NEAR_RELAY = nearrelay.ApiType
 
 type OpenAI struct {
 	baseURL    string

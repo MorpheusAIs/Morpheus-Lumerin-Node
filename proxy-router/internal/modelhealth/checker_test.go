@@ -81,7 +81,16 @@ type mockDeps struct {
 	teeStatus  TeeStatusProvider
 	configs    map[common.Hash]config.ModelConfig
 	apiDetect  ApiDetector
+	near       NearCatalog
 }
+
+// fakeNearCatalog gives the same answer for every model.
+type fakeNearCatalog struct {
+	attested bool
+	err      error
+}
+
+func (f fakeNearCatalog) TeeAttested(context.Context, string) (bool, error) { return f.attested, f.err }
 
 // mockTeeStatus returns canned backend attestation snapshots per model and
 // records ReattestBackend calls. When onReattest is set, it is applied to the
@@ -207,6 +216,7 @@ func newTestChecker(deps *mockDeps) *Checker {
 		Models:       deps,
 		ModelConfigs: deps,
 		TeeStatus:    deps.teeStatus,
+		NearCatalog:  deps.near,
 		ApiDetect:    deps.apiDetect,
 	}, time.Hour, time.Second, 0, 0, lib.NewTestLogger())
 }
@@ -668,18 +678,52 @@ func TestCheckAllTeeModelAttestationGate(t *testing.T) {
 		require.Equal(t, 1, tee.reattested[modelLLM.Hex()])
 	})
 
-	t.Run("a NEAR relay model is probed without attestation", func(t *testing.T) {
-		tee := &mockTeeStatus{}
-		deps := teeDeps(tee)
-		deps.configs = map[common.Hash]config.ModelConfig{modelLLM: {ApiType: aiengine.API_TYPE_NEAR_RELAY}}
-		checker := newTestChecker(deps)
-		checker.firstTeeSweepDone = true
+	// A NEAR model is never attested as a SecretVM backend, and always gets the
+	// chat probe, so a failed one is unhealthy. A TEE one is healthy only if NEAR
+	// serves it in its own TEE. then changes the setup before a second sweep.
+	t.Run("NEAR models", func(t *testing.T) {
+		tee := []string{"llm", "tee"}
+		for _, tc := range []struct {
+			name     string
+			tags     []string
+			near     NearCatalog
+			probeErr error
+			then     func(*mockDeps, *Checker)
+			status   string
+			answered bool
+		}{
+			{name: "tee tag, NEAR attests", tags: tee, near: fakeNearCatalog{attested: true}, status: system.ModelHealthStatusHealthy, answered: true},
+			{name: "tee tag, outside NEAR's TEE", tags: tee, near: fakeNearCatalog{}, status: system.ModelHealthStatusTeeUnverified},
+			{name: "tee tag, catalog unreadable, no earlier answer", tags: tee, near: fakeNearCatalog{err: errors.New("down")}, status: system.ModelHealthStatusTeeUnverified},
+			{name: "tee tag, catalog unreadable, its last answer counts", tags: tee, near: fakeNearCatalog{attested: true},
+				then:   func(_ *mockDeps, c *Checker) { c.deps.NearCatalog = fakeNearCatalog{err: errors.New("down")} },
+				status: system.ModelHealthStatusHealthy, answered: true},
+			{name: "no tee tag, outside NEAR's TEE", tags: []string{"llm"}, near: fakeNearCatalog{}, status: system.ModelHealthStatusHealthy, answered: true},
+			{name: "tee tag added on chain, outside NEAR's TEE", tags: []string{"llm"}, near: fakeNearCatalog{},
+				then:   func(d *mockDeps, _ *Checker) { d.tags[modelLLM] = tee },
+				status: system.ModelHealthStatusTeeUnverified},
+			{name: "embedding tag", tags: []string{"embedding"}, status: system.ModelHealthStatusHealthy, answered: true},
+			{name: "no type tag, failed probe", tags: []string{"tee"}, probeErr: errors.New("401"), status: system.ModelHealthStatusUnhealthy},
+		} {
+			mock := &mockTeeStatus{}
+			deps := teeDeps(mock)
+			deps.tags = map[common.Hash][]string{modelLLM: tc.tags}
+			deps.configs = map[common.Hash]config.ModelConfig{modelLLM: {ApiType: aiengine.API_TYPE_NEAR_RELAY}}
+			deps.near = tc.near
+			deps.adapter = &mathSolvingAdapter{promptErr: tc.probeErr}
+			checker := newTestChecker(deps)
+			checker.firstTeeSweepDone = true
 
-		checker.checkAll(context.Background(), common.Address{})
+			checker.checkAll(context.Background(), common.Address{})
+			if tc.then != nil {
+				tc.then(deps, checker)
+				checker.checkAll(context.Background(), common.Address{})
+			}
 
-		llm := reportByID(t, checker.GetReports(), modelLLM)
-		require.Equal(t, system.ModelHealthStatusHealthy, llm.Status)
-		require.Empty(t, tee.reattested)
+			llm := reportByID(t, checker.GetReports(), modelLLM)
+			require.Equal(t, []any{tc.status, tc.answered}, []any{llm.Status, llm.PromptCorrect != nil}, tc.name)
+			require.Empty(t, mock.reattested, tc.name)
+		}
 	})
 
 	t.Run("no TEE status provider probes normally", func(t *testing.T) {

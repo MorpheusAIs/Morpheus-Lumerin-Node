@@ -426,6 +426,7 @@ func start() error {
 			Models:       blockchainApi,
 			ModelConfigs: modelConfigLoader,
 			TeeStatus:    backendVerifier,
+			NearCatalog:  nearai.NewCatalog(appLog.Named("NEAR")),
 			ApiDetect:    apiDetect,
 			ApiDetectTTL: cfg.Proxy.ModelApiDetectTTL,
 			// Inference-traffic probes (design contract §5): opt-in, they

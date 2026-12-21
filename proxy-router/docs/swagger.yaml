@@ -760,8 +760,9 @@ definitions:
         type: string
       teeMode:
         description: 'TeeMode is how the session was opened: near-ohttp, secretvm,
-          none for one opened with POST /proxy/sessions/initiate in the ordinary way,
-          without a TEE check, or empty when unknown or not a TEE session'
+          none for one opened in the ordinary way, without a TEE check (with POST
+          /proxy/sessions/initiate, or on a model without the tee tag that the provider
+          relayed before), or empty when unknown or not a TEE session'
         example: near-ohttp
         type: string
     type: object
@@ -1776,9 +1777,11 @@ definitions:
         type: boolean
       relayStatus:
         description: |-
-          RelayStatus marks a NEAR relay model and is set only in the pong. It holds
-          the model's real status there, while Status is tee_unverified, so that a
-          consumer without a NEAR client skips the model.
+          RelayStatus marks a model that the provider serves only through a NEAR
+          relay, and is set only in the pong, where it repeats Status. A consumer
+          that can use the relay opens the session through it. A release with NEAR
+          support that cannot use it skips the model. Older releases ignore the
+          field, try the bid and fail before any MOR is locked.
         type: string
       status:
         type: string

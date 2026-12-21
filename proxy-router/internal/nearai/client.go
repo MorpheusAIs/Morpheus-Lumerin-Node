@@ -1,7 +1,8 @@
 // Package nearai is the consumer's client for NEAR AI Cloud behind a relaying
 // provider: it attests NEAR's gateway over a direct TLS connection and the
 // model's TEE hosts through the provider, encrypts each chat request to an
-// attested model key and checks the model-signed receipt of the reply.
+// attested model key and checks the model-signed receipt of the reply. For the
+// provider's health check it reads NEAR's catalog of models.
 //
 // It is the only package that imports the NEAR SDK. It is wired in cmd only,
 // so the SDK stays out of everything the mobile build links.

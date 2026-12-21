@@ -1,17 +1,19 @@
 ---
 title: "NEAR AI Cloud relay"
-description: "Serve a TEE chat model from NEAR AI Cloud without a SecretVM: the consumer's node verifies NEAR and encrypts to it, and your P-Node only forwards bytes it cannot read. Setup, what stays visible, limits, and troubleshooting."
+description: "Serve a TEE chat model from NEAR AI Cloud without a SecretVM: the consumer's node verifies NEAR and encrypts to it, and your P-Node only forwards bytes it cannot read. Setup, models without the tee tag, what stays visible, limits, and troubleshooting."
 audience: ["provider-full", "provider-resale", "consumer", "developer"]
 product: ["proxy-router"]
-last_verified: "2026-12-17"
+last_verified: "2026-12-20"
 ---
 
-[NEAR AI Cloud](https://docs.near.ai/cloud/private-inference) runs chat models inside TEEs: machines whose hardware keeps the memory closed even to the people who operate them. A provider can offer such a model on Morpheus as a **NEAR relay**:
+[NEAR AI Cloud](https://docs.near.ai/cloud/private-inference) runs chat models inside TEEs: machines whose hardware keeps the memory closed even to the people who operate them. A provider can offer such a model on Morpheus as a **NEAR relay**, if the on-chain model carries the `tee` tag:
 
 - The **consumer's node** checks NEAR's TEEs itself and encrypts every prompt for the model inside them.
 - **Your P-Node** passes the encrypted bytes on to NEAR and adds your NEAR API key. It cannot read the prompts or the answers.
 
 So your P-Node does not have to run in a TEE. A plain [Docker container](/providers/full/proxy-router-docker) is enough, at any log level. You do not need a SecretVM or the `-tee` image.
+
+Without the `tee` tag, your node serves the same models-config entry as an ordinary model, and it can read the prompts. See [Models without the `tee` tag](#models-without-the-tee-tag).
 
 ```mermaid
 flowchart TD
@@ -25,7 +27,7 @@ flowchart TD
 This is not [Phase 1 or Phase 2](/concepts/tee-overview). Those two cover models that run on SecretVM, and neither of them runs for a NEAR relay model.
 
 <Note>
-The consumer needs a MorpheusUI or proxy-router release that supports NEAR relays. Older releases and mobile apps skip these models: see [Which consumers can use it](#which-consumers-can-use-it). Chatting on such a model is described in [Models served through NEAR](/consumers/chat#models-served-through-near).
+The consumer needs a MorpheusUI or proxy-router release that supports NEAR relays. Older releases and mobile apps cannot use these models: see [Which consumers can use it](#which-consumers-can-use-it). Chatting on such a model is described in [Models served through NEAR](/consumers/chat#models-served-through-near).
 </Note>
 
 ## What the consumer's node checks
@@ -56,7 +58,7 @@ If one of the first three steps fails, the request fails. The node never sends t
     Create it in the [NEAR AI Cloud dashboard](https://cloud.near.ai) and keep the account funded. NEAR bills this account for everything consumers do on your sessions.
   </Step>
   <Step title="Pick the on-chain model">
-    The on-chain model **must carry the `tee` tag**. Without it every consumer skips your bid. Choose one that names the same model as the NEAR id, and [look for an existing one](/providers/full/register-onchain#step-0-—-look-up-models-before-you-mint) before you register your own.
+    For the relay, the on-chain model **must carry the `tee` tag**. Without it, your node serves the model as an ordinary one: see [Models without the `tee` tag](#models-without-the-tee-tag). Choose one that names the same model as the NEAR id, and [look for an existing one](/providers/full/register-onchain#step-0-—-look-up-models-before-you-mint) before you register your own.
   </Step>
   <Step title="Add the models-config entry">
     ```json
@@ -75,12 +77,12 @@ If one of the first three steps fails, the request fails. The node never sends t
 
     | Field | Value |
     |-------|-------|
-    | `apiType` | `near-relay`. This value alone makes the model a NEAR relay model |
-    | `modelName` | The NEAR model id from the first step |
-    | `apiUrl` | Exactly the URL above. Only your node's own health check and your own local chat use it, over ordinary HTTPS. Relayed traffic always goes to a NEAR address that is built into the node |
+    | `apiType` | `near-relay`. Together with the `tee` tag on chain, this makes the model a NEAR relay model |
+    | `modelName` | The NEAR model id from the first step. Consumers cannot verify an alias, so with the `tee` tag an alias makes the model `tee_unverified`. If NEAR renames the model, its old id becomes an alias: update `modelName` then |
+    | `apiUrl` | Required, but ignored. Your node always uses `https://cloud-api.near.ai/v1/chat/completions`, which is built in, for its health check, your own local chat and a [model without the `tee` tag](#models-without-the-tee-tag). Relayed traffic always goes to another NEAR address that is built into the node |
     | `apiKey` | Your NEAR API key |
     | `apiStack` | Leave it out. It is ignored for this type |
-    | `capabilities` | Optional. The node does not detect the API of a relay model, so [declare](/reference/models-config#declared-capabilities) what you want to publish |
+    | `capabilities` | Optional. The node does not detect the API of a `near-relay` model, so [declare](/reference/models-config#declared-capabilities) what you want to publish |
     | `capacityPolicy` | Keep `simple`, the default. `idle_timeout` counts requests, and one relayed chat is at least two of them (the chat and its receipt), so the slots fill up faster |
 
     Apply it with [`POST /config/models/reload`](/reference/models-config#reload-without-a-restart), or restart the node.
@@ -95,20 +97,31 @@ If one of the first three steps fails, the request fails. The node never sends t
     curl -s http://localhost:8082/healthcheck | jq '.models'
     ```
 
-    The model should be `healthy`. If it is not in the list yet, `POST /healthcheck/models/refresh` starts a check now. [Model health](/providers/full/model-health) explains the other values.
+    The model should be `healthy`. `tee_unverified` means that NEAR does not run the model in its own TEE, that `modelName` is an alias, or that your node could not ask NEAR about it: see [Troubleshooting](#troubleshooting). If the model is not in the report yet, `POST /healthcheck/models/refresh` starts a check now. [Model health](/providers/full/model-health) explains the other values.
   </Step>
 </Steps>
 
-### Reselling NEAR without the relay
+### Models without the `tee` tag
 
-`"apiType": "openai"` with a NEAR URL works as before. It is ordinary [resale](/providers/resale/overview): your node sees the prompts, and consumers get no TEE protection. Do not use it for an on-chain model with the `tee` tag. Such a model is reported as `tee_unverified`, and consumers skip it.
+If the on-chain model has no `tee` tag, your node serves a `near-relay` entry like any [resale](/providers/resale/overview) model:
+
+- Your node sends the prompts to NEAR's ordinary chat API, `https://cloud-api.near.ai/v1/chat/completions`, with your NEAR API key. It can read the prompts and the answers.
+- There is no NEAR encryption and no relay. Consumers get no TEE protection.
+- Every consumer release can use the model, older ones and mobile apps included.
+- Your node does not mark the model in its ping. Its health check sends the usual chat probe.
+
+Your node reads the model's tags from the chain for every session request, and otherwise every 10 minutes. So once the tag is added, no new ordinary session opens on the model. Your ping and your node's answer to consumers about the relay follow the change within 10 minutes, or at the next session request. If the chain does not answer, the last reading counts. Until your node has read the tags once since it started, it serves the model only through the relay. The health check reads the tags on every sweep, so after you add or remove the tag, `POST /healthcheck/models/refresh` updates the report.
+
+`"apiType": "openai"` with a NEAR URL works as before, and is ordinary resale too. Do not use it for an on-chain model with the `tee` tag. Such a model is reported as `tee_unverified`, and consumers skip it.
 
 ## What your node does
 
+For a model with the `tee` tag:
+
 - **It forwards.** Relayed bytes go only to `https://cloud-api.near.ai/ohttp`. Your API key is added only to requests that the consumer of an open session has signed. The log holds the consumer's address, the session id, NEAR's status, byte counts and the duration. It never holds the bytes or the key.
 - **It serves chat completions only.** For this model your node refuses a session without the relay, and every other request that carries content.
-- **It forwards the requests for the model's proofs, also without a session.** Consumers need them before they open a session. This does not use your API key. Only a node with a `near-relay` model does this. The proof of NEAR's gateway does not pass your node: consumers fetch it from NEAR directly.
-- **It checks its own setup.** The regular health check sends a small arithmetic question of its own to `apiUrl` with your key. It shows a wrong key, missing credits or a wrong model name.
+- **It forwards the requests for the model's proofs, also without a session.** Consumers need them before they open a session. This does not use your API key. Only a node that relays at least one model does this. The proof of NEAR's gateway does not pass your node: consumers fetch it from NEAR directly.
+- **It checks its own setup.** The regular health check asks NEAR's public model list whether NEAR runs the model in its own TEE. If NEAR does not, or if `modelName` is an alias, the model is `tee_unverified` and gets no other check. If the list cannot be read, the last answer counts, and without one the model is `tee_unverified` too. Otherwise the check sends a small arithmetic question of its own to `https://cloud-api.near.ai/v1/chat/completions` with your key. It shows a wrong key, missing credits or a wrong model name.
 
 Two things work differently from other models, because your node cannot read the traffic:
 
@@ -146,9 +159,16 @@ None of them sees the messages, roles, tools, request parameters or answers.
 | MorpheusUI or a proxy-router with NEAR relay support | Uses the model through the relay |
 | The same, on a network that NVIDIA's attestation service refuses | Cannot use the model. Its node must reach `nras.attestation.nvidia.com` to check the graphics cards |
 | The same, on a network that cannot reach `cloud-api.near.ai` directly or that intercepts TLS | Cannot use the model. Its node fetches the proof of NEAR's gateway from NEAR itself |
-| Older MorpheusUI or proxy-router | Skips your bid: your node reports the model to it as `tee_unverified` |
-| Mobile apps, and other apps built on the mobile SDK | Skip your bid in the same way. They have no NEAR support yet |
+| Older MorpheusUI or proxy-router | Cannot use the model. It may try your bid, but the attempt fails before any MOR is locked, and it moves on to another bid. See below |
+| Mobile apps, and other apps built on the mobile SDK | The same. They have no NEAR support yet |
 | A client that opens sessions by hand in two steps (`POST /proxy/sessions/initiate`, then `POST /blockchain/sessions`), on a node with NEAR relay support | Can use the model. Checks 1 and 2 run only before the first prompt. If they fail, the prompt is refused, but the MOR is already locked: close the session to get the unused part back. Send prompts only while [`GET /proxy/sessions/{id}/tee`](/reference/api-endpoints#session-tee-status) shows `near-ohttp`. Otherwise they do not go through NEAR |
+
+This table is about models with the `tee` tag. Every consumer can use a [model without the tag](#models-without-the-tee-tag).
+
+An older release reads only `status` in your ping, so it takes your bid for an ordinary `tee` bid. It checks your node as a SecretVM and fails with `TEE attestation failed`. If your node does run in a SecretVM, it fails with `served only through a NEAR relay` instead. Two cases cost it more:
+
+- If a firewall drops its connection to port `29343` of your node, each attempt takes up to 30 seconds.
+- With `SESSION_HEALTH_POLICY=preferred` it tries only the bids that report `healthy` or `degraded`, if there are any. When those are NEAR relay bids alone, it opens no session on the model, even if bids of other providers without a report would work.
 
 ## Troubleshooting
 
@@ -156,9 +176,11 @@ This table is for providers. Consumers find their errors in [Consumer troublesho
 
 | What you see | What it means |
 |--------------|---------------|
-| A ping shows `"status": "tee_unverified"` together with `relayStatus` | Normal. `relayStatus` is the real health, and `status` makes older consumers skip the model. `GET /healthcheck` shows the real status |
-| A ping shows `tee_unverified` without `relayStatus` | The entry still has another `apiType`, or the node that you ping from is too old to show the field |
+| `/healthcheck` says `tee_unverified` for a model with the `tee` tag | NEAR does not run the model in its own TEE, according to its public model list, `modelName` is an alias, or your node could not get an answer about the model from that list. For an alias, the log of your node names NEAR's own id. Check `modelName` against the list in the first step, and check that your node reaches `cloud-api.near.ai` |
+| A consumer reports `TEE attestation failed` for the model | Its release has no NEAR support, so it checks your node as a SecretVM. Nothing to fix on your side: see [Which consumers can use it](#which-consumers-can-use-it). If you added the `tee` tag less than 10 minutes ago, your ping does not mark the model yet: wait until it does |
+| A ping shows the same value in `status` and `relayStatus` | Normal for a model with the `tee` tag. `relayStatus` marks the model as relayed, for consumers with NEAR support |
+| A ping shows no `relayStatus` for a model with the `tee` tag | The entry still has another `apiType`, or the node that you ping from is too old to show the field. With `"apiType": "openai"` the model is also `tee_unverified` |
 | `/healthcheck` says `unhealthy` with `httpStatus` `401` or `402` | NEAR refuses your API key, or your NEAR account has no credits |
 | The model is missing in `GET /v1/models/attestation` | Normal. That list holds the backends that your node checks. Consumers check NEAR themselves |
 | Log: `NEAR did not answer` | The connection to `cloud-api.near.ai` failed or took too long |
-| Log: `this model is served only through a NEAR relay` | A consumer asked for the model in the ordinary way. Its node has no NEAR support, or it opens the session by hand, and then its node asks again through the relay. Nothing to fix on your side |
+| Log: `this model is served only through a NEAR relay` | A consumer asked for the model in the ordinary way. Its node has no NEAR support, or it opens the session by hand, and then its node asks again through the relay. Nothing to fix on your side. For a model without the `tee` tag, your node has not been able to read the tags from the chain since it started: check its connection to the chain |
