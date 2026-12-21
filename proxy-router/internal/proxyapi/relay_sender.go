@@ -309,7 +309,7 @@ func (p *ProxyServiceSender) sendRelayedPrompt(ctx context.Context, sessionID co
 		}
 	}
 	client, settle := p.nearClient.Chat(sessionID, descriptor.Upstream, p.relayRoutes(ctx, provider.Url, sessionID))
-	engine := aiengine.NewOpenAIEngine(descriptor.Upstream, nearrelay.ChatCompletionsURL, "", 0, p.log, client)
+	engine := aiengine.NewOpenAIEngine(descriptor.Upstream, nearrelay.ChatCompletionsURL, "", nil, 0, p.log, client)
 	relayed := *prompt // the adapter writes its model name into the request
 	err = engine.Prompt(ctx, &relayed, func(ctx context.Context, completion gcs.Chunk, engineErr *gcs.AiEngineErrorResponse) error {
 		if engineErr != nil {

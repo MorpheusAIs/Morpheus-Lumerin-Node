@@ -3,7 +3,7 @@ title: "Full P-Node quickstart"
 description: "Run a standalone Morpheus provider proxy-router pointing at your own AI model."
 audience: ["provider-full"]
 product: ["proxy-router"]
-last_verified: "v7.6.0"
+last_verified: "2026-12-18"
 source: "docs/02-provider-setup.md"
 ---
 
@@ -86,7 +86,7 @@ This page covers a **non-TEE provider** running on your own infrastructure. For 
       "apiKey": "..."
     }
     ```
-    Full schema: [models-config.json](/reference/models-config). After edits, restart or call `POST /config/models/reload`.
+    Full schema: [models-config.json](/reference/models-config). Optional `parameters` on an `openai` model steer that upstream call. See [Provider steering](/reference/models-config#provider-steering). After edits, restart or call `POST /config/models/reload`.
 
     A hosted video model (BytePlus ModelArk or Renderful) goes in the same file with `apiType` `byteplus-video` or `renderful`: see [Hosted video models](/providers/full/model-setup#hosted-video-models).
   </Step>

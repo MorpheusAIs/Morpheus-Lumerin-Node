@@ -34,7 +34,7 @@ func promptWithMeta(t *testing.T, b metaBackend, stream bool) (*ResponseMeta, []
 	}))
 	defer server.Close()
 
-	engine := NewOpenAIEngine("test-model", server.URL, "", time.Minute, &lib.LoggerMock{}, nil)
+	engine := NewOpenAIEngine("test-model", server.URL, "", nil, time.Minute, &lib.LoggerMock{}, nil)
 	meta := &ResponseMeta{}
 	var chunks []gcs.Chunk
 	var errResp *gcs.AiEngineErrorResponse

@@ -36,7 +36,7 @@ func TestReadStreamAcceptsSSELineOverDefaultScanLimit(t *testing.T) {
 	body.WriteString(StreamDone)
 	body.WriteByte('\n')
 
-	engine := NewOpenAIEngine("test-model", "http://example.invalid", "", 0, &lib.LoggerMock{}, nil)
+	engine := NewOpenAIEngine("test-model", "http://example.invalid", "", nil, 0, &lib.LoggerMock{}, nil)
 
 	var gotContent string
 	var sawDone bool

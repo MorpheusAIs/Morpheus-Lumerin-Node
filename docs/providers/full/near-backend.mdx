@@ -3,7 +3,7 @@ title: "NEAR AI Cloud relay"
 description: "Serve a TEE chat model from NEAR AI Cloud without a SecretVM: the consumer's node verifies NEAR and encrypts to it, and your P-Node only forwards bytes it cannot read. Setup, models without the tee tag, what stays visible, limits, and troubleshooting."
 audience: ["provider-full", "provider-resale", "consumer", "developer"]
 product: ["proxy-router"]
-last_verified: "2026-12-20"
+last_verified: "2026-12-21"
 ---
 
 [NEAR AI Cloud](https://docs.near.ai/cloud/private-inference) runs chat models inside TEEs: machines whose hardware keeps the memory closed even to the people who operate them. A provider can offer such a model on Morpheus as a **NEAR relay**, if the on-chain model carries the `tee` tag:
@@ -82,6 +82,7 @@ If one of the first three steps fails, the request fails. The node never sends t
     | `apiUrl` | Required, but ignored. Your node always uses `https://cloud-api.near.ai/v1/chat/completions`, which is built in, for its health check, your own local chat and a [model without the `tee` tag](#models-without-the-tee-tag). Relayed traffic always goes to another NEAR address that is built into the node |
     | `apiKey` | Your NEAR API key |
     | `apiStack` | Leave it out. It is ignored for this type |
+    | `parameters` | Leave it out with the `tee` tag. It never reaches a consumer's prompt, but it does reach the health check, so a value that NEAR refuses makes the model `unhealthy`. Without the tag it [steers the prompts](/reference/models-config#provider-steering) |
     | `capabilities` | Optional. The node does not detect the API of a `near-relay` model, so [declare](/reference/models-config#declared-capabilities) what you want to publish |
     | `capacityPolicy` | Keep `simple`, the default. `idle_timeout` counts requests, and one relayed chat is at least two of them (the chat and its receipt), so the slots fill up faster |
 
