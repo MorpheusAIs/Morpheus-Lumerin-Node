@@ -106,7 +106,7 @@ func (s *SessionExpiryHandler) rehydrateFromChain(ctx context.Context) {
 		}
 
 		for _, ses := range unclosed {
-			err := s.sessionStorage.AddSession(&storages.Session{
+			err := s.sessionStorage.RestoreSession(&storages.Session{
 				Id:           ses.Id,
 				UserAddr:     ses.User.Hex(),
 				ProviderAddr: ses.Provider.Hex(),

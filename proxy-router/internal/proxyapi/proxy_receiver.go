@@ -59,6 +59,7 @@ type ProxyReceiver struct {
 	modelHealth       ModelHealthTracker
 	video             videoProviderState
 	sessionChain      SessionChainReader
+	teeTags           teeTagCache // of NEAR models
 }
 
 func NewProxyReceiver(privateKeyHex, publicKeyHex lib.HexString, sessionStorage *storages.SessionStorage, aiEngine *aiengine.AiEngine, chainID *big.Int, modelConfigLoader *config.ModelConfigLoader, blockchainService BidGetter, sessionRepo *sessionrepo.SessionRepositoryCached) *ProxyReceiver {
@@ -138,9 +139,11 @@ func (s *ProxyReceiver) isTeeModel(ctx context.Context, modelID common.Hash) boo
 		return false
 	}
 	tags, err := s.modelTagsProvider.GetModelTags(ctx, modelID)
-	if err != nil {
-		return false
-	}
+	return err == nil && hasTeeTag(tags)
+}
+
+// hasTeeTag reports whether a model's on-chain tags carry the tee tag.
+func hasTeeTag(tags []string) bool {
 	for _, t := range tags {
 		if strings.ToLower(t) == "tee" {
 			return true
@@ -538,7 +541,19 @@ func (s *ProxyReceiver) SessionRequest(ctx context.Context, msgID string, reqID 
 
 	modelID := bid.ModelAgentId.String()
 
-	if s.backendVerifier != nil && s.isTeeModel(ctx, bid.ModelAgentId) {
+	// The tags are read again here: an ordinary session must not open on a model
+	// that has just got the tee tag.
+	_, relayOnly := s.relayOnly(ctx, bid.ModelAgentId, true)
+	if relayOnly && req.Relay == "" {
+		return nil, ErrNearRelayOnly
+	}
+	if !relayOnly && req.Relay != "" {
+		return nil, ErrNotNearRelay
+	}
+
+	// A NEAR model has no SecretVM backend: the consumer verifies NEAR itself
+	// when this node relays the model.
+	if !s.isNearModel(bid.ModelAgentId) && s.backendVerifier != nil && s.isTeeModel(ctx, bid.ModelAgentId) {
 		if err := s.backendVerifier.FastVerifyBackend(ctx, modelID); err != nil {
 			if s.modelHealth != nil {
 				s.modelHealth.ReportTeeFailure(bid.ModelAgentId)

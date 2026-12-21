@@ -88,6 +88,7 @@ func (c *ProxyController) SetBackendAttestationStatus(provider BackendAttestatio
 func (s *ProxyController) RegisterRoutes(r interfaces.Router) {
 	r.POST("/proxy/provider/ping", s.Ping)
 	r.POST("/proxy/sessions/initiate", s.authConfig.CheckAuth("initiate_session"), s.InitiateSession)
+	r.GET("/proxy/sessions/:id/tee", s.authConfig.CheckAuth("chat"), s.SessionTee)
 	r.POST("/v1/chat/completions", s.authConfig.CheckAuth("chat"), s.Prompt)
 	r.GET("/v1/models", s.authConfig.CheckAuth("get_local_models"), s.Models)
 	r.GET("/v1/models/attestation", s.authConfig.CheckAuth("get_local_models"), s.ModelsAttestation)
@@ -155,7 +156,7 @@ func (s *ProxyController) Ping(ctx *gin.Context) {
 // InitiateSession godoc
 //
 //	@Summary		Initiate Session with Provider
-//	@Description	sends a handshake to the provider
+//	@Description	sends a handshake to the provider. For a model served through a NEAR relay nothing is verified here. On such a model, send prompts only while GET /proxy/sessions/{id}/tee shows near-ohttp: only then do they go through NEAR, which the node verifies before the first one
 //	@Tags			chat
 //	@Produce		json
 //	@Param			initiateSession	body		proxyapi.InitiateSessionReq	true	"Initiate Session"
@@ -171,12 +172,39 @@ func (s *ProxyController) InitiateSession(ctx *gin.Context) {
 		return
 	}
 
-	res, err := s.service.InitiateSession(ctx, req.User, req.Provider, req.Spend.Unpack(), req.BidID, req.ProviderUrl)
+	res, err := s.service.InitiateManualSession(ctx, req.User, req.Provider, req.Spend.Unpack(), req.BidID, req.ProviderUrl)
 	if err != nil {
 		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 
+	ctx.JSON(http.StatusOK, res)
+}
+
+// SessionTee godoc
+//
+//	@Summary		Get TEE status of a session
+//	@Description	Returns how the session was opened and, for a session served through a NEAR relay, the model that served the last reply and the state of its receipt check
+//	@Tags			chat
+//	@Produce		json
+//	@Param			id	path		string	true	"Session ID"
+//	@Success		200	{object}	proxyapi.SessionTeeRes
+//	@Failure		400	{object}	structs.ErrRes
+//	@Failure		404	{object}	structs.ErrRes
+//	@Security		BasicAuth
+//	@Router			/proxy/sessions/{id}/tee [get]
+func (c *ProxyController) SessionTee(ctx *gin.Context) {
+	var params structs.PathHex32ID
+	if err := ctx.ShouldBindUri(&params); err != nil {
+		ctx.JSON(http.StatusBadRequest, structs.ErrRes{Error: err.Error()})
+		return
+	}
+
+	res, err := c.service.SessionTee(ctx, params.ID.Hash)
+	if err != nil {
+		ctx.JSON(http.StatusNotFound, structs.ErrRes{Error: err.Error()})
+		return
+	}
 	ctx.JSON(http.StatusOK, res)
 }
 

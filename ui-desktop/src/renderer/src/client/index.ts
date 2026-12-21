@@ -231,8 +231,13 @@ const createClient = function (createStore) {
     ),
     estimateOpenSession: utils.forwardToMainProcess('estimate-open-session'),
     getBidInfo: utils.forwardToMainProcess('get-bid-info'),
+    getSessionTee: utils.forwardToMainProcess('get-session-tee'),
     closeSession: utils.forwardToMainProcess('close-session', 120000),
-    openSession: utils.forwardToMainProcess('open-session', 120000),
+    // No timeout for a TEE model: the node may need minutes to verify it. Giving
+    // up earlier would report a failure for a session that still opens and locks
+    // MOR.
+    openSession: ({ isTee, ...data }) =>
+      utils.sendToMainProcess('open-session', data, isTee ? null : 120000),
     getSessionsByProvider: utils.forwardToMainProcess(
       'get-sessions-by-provider',
       120000,

@@ -70,6 +70,8 @@ const config: Configuration = {
   },
   mac: {
     executableName: 'MorpheusUI',
+    // The proxy-router that the app runs is built with Go 1.27, which needs macOS 13.
+    minimumSystemVersion: '13.0',
     entitlements: 'buildResources/entitlements.mac.plist',
     extendInfo: {
       NSCameraUsageDescription: "Application requests access to the device's camera.",

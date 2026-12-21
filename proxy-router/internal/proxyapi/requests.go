@@ -29,6 +29,22 @@ type InitiateSessionReq struct {
 	BidID       common.Hash    `json:"bidId"       validate:"required,hex32"`
 }
 
+type SessionTeeRes struct {
+	// TeeMode is how the session was opened: near-ohttp, secretvm, none for one opened in the ordinary way, without a TEE check (with POST /proxy/sessions/initiate, or on a model without the tee tag that the provider relayed before), or empty when unknown or not a TEE session
+	TeeMode string `json:"teeMode" example:"near-ohttp"`
+	// ServedModel is the NEAR model id of the last reply. Only on a session served through a NEAR relay
+	ServedModel string `json:"servedModel,omitempty" example:"z-ai/glm-5.3-flash"`
+	// LastReply is absent until the first reply. Only on a session served through a NEAR relay
+	LastReply *SessionTeeReply `json:"lastReply,omitempty"`
+}
+
+type SessionTeeReply struct {
+	// ID is the completion id, absent while the receipt is pending
+	ID string `json:"id,omitempty"`
+	// Receipt is the check of the model's signature over the reply. After failed the session takes no more prompts
+	Receipt string `json:"receipt" enums:"pending,verified,unverified,failed"`
+}
+
 type PromptReq struct {
 	Signature string          `json:"signature" validate:"required,hexadecimal"`
 	Message   json.RawMessage `json:"message"   validate:"required"`

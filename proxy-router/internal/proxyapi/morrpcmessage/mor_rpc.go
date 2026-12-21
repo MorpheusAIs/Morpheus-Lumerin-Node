@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"slices"
 	"time"
 
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/lib"
@@ -36,7 +37,9 @@ func (m *MORRPCMessage) PongResponce(requestId string, providerPrKey lib.HexStri
 	// consumers that don't know the models field (see PongRes)
 	params.Models = models
 	params.Signature = signature
-	if len(models) > 0 {
+	// Older consumers reject a pong with this signature when they restore a
+	// session. A NEAR relay mark does not need it, so marks alone do not add it.
+	if slices.ContainsFunc(models, func(r system.ModelHealthReport) bool { return r.RelayStatus == "" }) {
 		// json.Marshal is deterministic: these are the bytes the models field
 		// carries inside the response below.
 		modelsJSON, err := json.Marshal(models)
@@ -89,6 +92,39 @@ func (m *MORRPCMessage) CapabilitiesResponse(requestId string, providerPrKey lib
 	return &RpcResponse{
 		ID:     requestId,
 		Result: &paramsJSON,
+	}, nil
+}
+
+// RelayDescribeResponse answers network.relay.describe.
+func (m *MORRPCMessage) RelayDescribeResponse(requestId string, providerPrKey lib.HexString, descriptor RelayDescriptor) (*RpcResponse, error) {
+	// json.Marshal is deterministic: these are the bytes the describe field
+	// carries inside the response below.
+	describe, err := json.Marshal(descriptor)
+	if err != nil {
+		return &RpcResponse{}, err
+	}
+	signature, err := m.signBytes(describe, providerPrKey)
+	if err != nil {
+		return &RpcResponse{}, err
+	}
+	return m.unsignedResponse(requestId, RelayDescribeRes{Describe: describe, Signature: signature})
+}
+
+// RelayFrameResponse is one frame of the answer to network.relay and session.relay.
+func (m *MORRPCMessage) RelayFrameResponse(requestId string, frame RelayFrame) (*RpcResponse, error) {
+	return m.unsignedResponse(requestId, frame)
+}
+
+// unsignedResponse wraps a result that carries no signature of its own.
+func (m *MORRPCMessage) unsignedResponse(requestId string, result any) (*RpcResponse, error) {
+	resultBytes, err := json.Marshal(result)
+	if err != nil {
+		return &RpcResponse{}, err
+	}
+	resultJSON := json.RawMessage(resultBytes)
+	return &RpcResponse{
+		ID:     requestId,
+		Result: &resultJSON,
 	}, nil
 }
 
@@ -443,6 +479,55 @@ func (m *MORRPCMessage) CapabilitiesRequest(requestId string, userPrivateKeyHex 
 	}, nil
 }
 
+// RelayDescribeRequest asks whether the provider relays the model to NEAR.
+func (m *MORRPCMessage) RelayDescribeRequest(requestId string, nonce lib.HexString, modelID common.Hash) (*RPCMessage, error) {
+	return m.unsignedRequest(requestId, "network.relay.describe", RelayDescribeReq{Nonce: nonce, ModelID: modelID})
+}
+
+// RelayRequest carries an OHTTP request outside any session.
+func (m *MORRPCMessage) RelayRequest(requestId string, body []byte) (*RPCMessage, error) {
+	return m.unsignedRequest(requestId, "network.relay", RelayReq{Body: body})
+}
+
+// unsignedRequest wraps the params of a method that anyone may call.
+func (m *MORRPCMessage) unsignedRequest(requestId string, method string, params any) (*RPCMessage, error) {
+	serializedParams, err := json.Marshal(params)
+	if err != nil {
+		return &RPCMessage{}, err
+	}
+	return &RPCMessage{
+		ID:     requestId,
+		Method: method,
+		Params: serializedParams,
+	}, nil
+}
+
+// SessionRelayRequest carries an OHTTP request of a session, signed by its user.
+func (m *MORRPCMessage) SessionRelayRequest(sessionID common.Hash, body []byte, userPrivateKeyHex lib.HexString, requestId string) (*RPCMessage, error) {
+	params := SessionRelayReq{
+		SessionID: sessionID,
+		Body:      body,
+		Timestamp: m.generateTimestamp(),
+	}
+
+	signature, err := m.generateSignature(params, userPrivateKeyHex)
+	if err != nil {
+		return &RPCMessage{}, err
+	}
+	params.Signature = signature
+
+	serializedParams, err := json.Marshal(params)
+	if err != nil {
+		return &RPCMessage{}, err
+	}
+
+	return &RPCMessage{
+		ID:     requestId,
+		Method: "session.relay",
+		Params: serializedParams,
+	}, nil
+}
+
 // encodeContent prepares a consumer -> provider content field. With encrypt
 // set it returns hex(ECIES(plain)) under providerPubKey and the EncECIES
 // marker, exactly mirroring how the provider encrypts responses to the
@@ -594,7 +679,9 @@ func (m *MORRPCMessage) CallGetAgentToolsRequest(sessionID common.Hash, userPriv
 // this consumer will send EncECIES content for the session; only set it for a
 // provider that advertised CapPromptEncryptionECIES, because the field is in
 // the signed payload and a legacy provider would fail signature verification.
-func (m *MORRPCMessage) InitiateSessionRequest(user common.Address, provider common.Address, spend *big.Int, bidID common.Hash, userPrivateKeyHex lib.HexString, requestId string, encryptPrompts bool) (*RPCMessage, error) {
+// relay is nearrelay.Scheme for a session served through session.relay, which
+// needs no encryptPrompts, and empty otherwise.
+func (m *MORRPCMessage) InitiateSessionRequest(user common.Address, provider common.Address, spend *big.Int, bidID common.Hash, userPrivateKeyHex lib.HexString, requestId string, encryptPrompts bool, relay string) (*RPCMessage, error) {
 	method := "session.request"
 	pbKey, err := lib.PubKeyFromPrivate(userPrivateKeyHex)
 	if err != nil {
@@ -607,6 +694,7 @@ func (m *MORRPCMessage) InitiateSessionRequest(user common.Address, provider com
 		Key:       pbKey,
 		Spend:     lib.BigInt{Int: *spend},
 		BidID:     bidID,
+		Relay:     relay,
 	}
 	if encryptPrompts {
 		params2.Enc = EncECIES

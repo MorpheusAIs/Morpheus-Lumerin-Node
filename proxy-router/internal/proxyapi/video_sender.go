@@ -38,6 +38,9 @@ func (p *ProxyServiceSender) videoProvider(ctx context.Context, sessionID common
 	if err != nil {
 		return false, nil, ErrSessionNotFound
 	}
+	if p.isRelayed(session) {
+		return false, nil, ErrRelayChatOnly
+	}
 	provider, err := p.sessionStorage.GetUser(session.ProviderAddr().Hex())
 	if err != nil {
 		return false, nil, fmt.Errorf("error reading provider: %w", err)

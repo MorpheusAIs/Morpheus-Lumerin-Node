@@ -48,6 +48,18 @@ func NewTCPHandler(
 
 		sourceLog = sourceLog.With("request_id", msg.ID)
 
+		if msg.Method == "network.relay" || msg.Method == "session.relay" {
+			// NEAR may stay silent for long. The consumer sends nothing more, so
+			// this read ends when it closes the connection, and the request with it.
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			defer cancel()
+			go func() {
+				_, _ = io.Copy(io.Discard, conn)
+				cancel()
+			}()
+		}
+
 		err = morRpcHandler.Handle(ctx, *msg, sourceLog, func(resp *morrpc.RpcResponse) error {
 			sourceLog.Infof("sending TCP response for method: %s", msg.Method)
 			_, err := sendMsg(conn, resp)

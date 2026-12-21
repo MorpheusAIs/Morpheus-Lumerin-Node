@@ -16,6 +16,7 @@ import (
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/interfaces"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/lib"
 	m "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/proxyapi/morrpcmessage"
+	sessionrepo "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/repositories/session"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/storages"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -156,8 +157,8 @@ func TestStreamChunkRoundTrip(t *testing.T) {
 }
 
 // A legacy plaintext request must serialize byte-for-byte as before: the new
-// enc field is omitempty, so an unchanged consumer and an unchanged provider
-// keep agreeing on the signed payload.
+// enc and relay fields are omitempty, so an unchanged consumer and an unchanged
+// provider keep agreeing on the signed payload.
 func TestLegacyPlaintextWireUnchanged(t *testing.T) {
 	rpc := m.NewMorRpc()
 	consumer, provider := newKeyPair(t), newKeyPair(t)
@@ -165,10 +166,11 @@ func TestLegacyPlaintextWireUnchanged(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(msg.Params), `"enc"`)
 
-	open, err := rpc.InitiateSessionRequest(consumer.addr, provider.addr, big.NewInt(1), common.HexToHash("0x04"), consumer.priv, "r", false)
+	open, err := rpc.InitiateSessionRequest(consumer.addr, provider.addr, big.NewInt(1), common.HexToHash("0x04"), consumer.priv, "r", false, "")
 	require.NoError(t, err)
 	require.NotContains(t, string(open.Params), `"enc"`)
-	openEnc, err := rpc.InitiateSessionRequest(consumer.addr, provider.addr, big.NewInt(1), common.HexToHash("0x04"), consumer.priv, "r", true)
+	require.NotContains(t, string(open.Params), `"relay"`)
+	openEnc, err := rpc.InitiateSessionRequest(consumer.addr, provider.addr, big.NewInt(1), common.HexToHash("0x04"), consumer.priv, "r", true, "")
 	require.NoError(t, err)
 	require.Contains(t, string(openEnc.Params), `"enc":"ecies"`)
 }
@@ -210,18 +212,14 @@ func TestNetworkCapabilitiesSigned(t *testing.T) {
 
 // ---- consumer <-> provider over real TCP -----------------------------------
 
-// serveOnce accepts one MORRPC connection and answers it with handle, the way
+// serve accepts MORRPC connections and answers each with handle, the way
 // tcphandlers does (one JSON request, one JSON response).
-func serveOnce(t *testing.T, handle func(ctx context.Context, msg m.RPCMessage, send SendResponse) error) string {
+func serve(t *testing.T, handle func(ctx context.Context, msg m.RPCMessage, send SendResponse) error) string {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
+	answer := func(conn net.Conn) {
 		defer conn.Close()
 		var msg m.RPCMessage
 		if err := json.NewDecoder(bufio.NewReader(conn)).Decode(&msg); err != nil {
@@ -231,6 +229,15 @@ func serveOnce(t *testing.T, handle func(ctx context.Context, msg m.RPCMessage, 
 		if err := handle(context.Background(), msg, send); err != nil {
 			_ = send(&m.RpcResponse{ID: msg.ID, Error: &m.RpcError{Code: 400, Message: err.Error(), Data: m.RPCErrorData{Timestamp: uint64(time.Now().UnixMilli()), Signature: lib.MustStringToHexString("0x0")}}})
 		}
+	}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			answer(conn)
+		}
 	}()
 	return ln.Addr().String()
 }
@@ -238,14 +245,15 @@ func serveOnce(t *testing.T, handle func(ctx context.Context, msg m.RPCMessage, 
 func newTestSender(t *testing.T, consumer keyPair) (*ProxyServiceSender, *storages.SessionStorage) {
 	t.Helper()
 	ss := storages.NewSessionStorage(storages.NewTestStorage())
-	s := NewProxySender(big.NewInt(1), fixedKey{consumer.priv}, nil, ss, nil, time.Second, 0, 0, lib.NewTestLogger())
+	repo := sessionrepo.NewSessionRepositoryCached(ss, nil, nil, lib.NewTestLogger())
+	s := NewProxySender(big.NewInt(1), fixedKey{consumer.priv}, nil, ss, repo, time.Second, 0, 0, lib.NewTestLogger())
 	return s, ss
 }
 
 func TestNegotiateAgainstUpgradedProvider(t *testing.T) {
 	consumer, provider := newKeyPair(t), newKeyPair(t)
 	ctrl := newEncTestController(t, provider)
-	addr := serveOnce(t, func(ctx context.Context, msg m.RPCMessage, send SendResponse) error {
+	addr := serve(t, func(ctx context.Context, msg m.RPCMessage, send SendResponse) error {
 		return ctrl.Handle(ctx, msg, lib.NewTestLogger(), send)
 	})
 
@@ -262,7 +270,7 @@ func TestNegotiateAgainstUpgradedProvider(t *testing.T) {
 func TestNegotiateRejectsForgedCapabilities(t *testing.T) {
 	consumer, provider, impostor := newKeyPair(t), newKeyPair(t), newKeyPair(t)
 	ctrl := newEncTestController(t, impostor)
-	addr := serveOnce(t, func(ctx context.Context, msg m.RPCMessage, send SendResponse) error {
+	addr := serve(t, func(ctx context.Context, msg m.RPCMessage, send SendResponse) error {
 		return ctrl.Handle(ctx, msg, lib.NewTestLogger(), send)
 	})
 
@@ -282,7 +290,7 @@ func TestNegotiateAgainstLegacyProvider(t *testing.T) {
 	}
 
 	sender, _ := newTestSender(t, consumer)
-	caps, capsAt, encrypt := sender.negotiatePromptEncryption(context.Background(), serveOnce(t, legacy), provider.addr)
+	caps, capsAt, encrypt := sender.negotiatePromptEncryption(context.Background(), serve(t, legacy), provider.addr)
 	require.False(t, encrypt)
 	require.Empty(t, caps)
 	require.NotZero(t, capsAt, "a legacy answer is a real answer and is cached")

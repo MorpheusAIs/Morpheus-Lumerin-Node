@@ -14,12 +14,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/attestation"
 	gcs "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/chatstorage/genericchatstorage"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/interfaces"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/lib"
+	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/nearrelay"
 	msgs "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/proxyapi/morrpcmessage"
 	sessionrepo "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/repositories/session"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/storages"
@@ -75,6 +77,9 @@ type ProxyServiceSender struct {
 	cnodePnodeAudioMaxRetries int               // Max retries on read timeout from PNode (audio)
 	attestationVerifier       *attestation.Verifier
 	authResolver              ProviderAuthResolver
+	nearClient                nearrelay.Client // nil in a build that cannot use NEAR relays
+	relayDescriptors          sync.Map         // map[relayModel]rememberedDescriptor
+	relayFailures             sync.Map         // map[relayModel]time.Time, the last failed verification
 	log                       lib.ILogger
 }
 
@@ -382,6 +387,7 @@ func (p *ProxyServiceSender) EnsureProviderRegistered(ctx context.Context, provi
 	signature := typedMsg.Signature
 	typedMsg.Signature = lib.HexString{}
 	typedMsg.Models = nil // not part of the signed payload (see PongRes)
+	typedMsg.ModelsSignature = nil
 	signer, err := p.authorizedSigner(ctx, providerAddr)
 	if err != nil {
 		return lib.WrapError(ErrInvalidSig, err)
@@ -415,7 +421,9 @@ func (p *ProxyServiceSender) EnsureProviderRegistered(ctx context.Context, provi
 	})
 }
 
-func (p *ProxyServiceSender) InitiateSession(ctx context.Context, user common.Address, provider common.Address, spend *big.Int, bidID common.Hash, providerURL string) (*msgs.SessionRes, error) {
+// InitiateSession asks the provider for a session. relay is nearrelay.Scheme for
+// a session served through the provider's NEAR relay, and empty otherwise.
+func (p *ProxyServiceSender) InitiateSession(ctx context.Context, user common.Address, provider common.Address, spend *big.Int, bidID common.Hash, providerURL string, relay string) (*msgs.SessionRes, error) {
 	requestID := lib.RequestIDFromContext(ctx)
 	if requestID == "" {
 		requestID = lib.GenerateRequestID()
@@ -429,7 +437,8 @@ func (p *ProxyServiceSender) InitiateSession(ctx context.Context, user common.Ad
 	// Learn what the provider supports before asking it for a session.
 	caps, capsAt, encryptPrompts := p.negotiatePromptEncryption(ctx, providerURL, provider)
 
-	initiateSessionRequest, err := p.morRPC.InitiateSessionRequest(user, provider, spend, bidID, prKey, requestID, encryptPrompts)
+	// A relayed session sends the provider no content to decrypt.
+	initiateSessionRequest, err := p.morRPC.InitiateSessionRequest(user, provider, spend, bidID, prKey, requestID, encryptPrompts && relay == "", relay)
 	if err != nil {
 		return nil, lib.WrapError(ErrCreateReq, err)
 	}
@@ -464,6 +473,11 @@ func (p *ProxyServiceSender) InitiateSession(ctx context.Context, user common.Ad
 	providerPubKey := typedMsg.PubKey
 	if !p.validateMsgSignature(typedMsg, signature, typedMsg.PubKey) {
 		return nil, ErrInvalidSig
+	}
+	// abi.encode(bidId, chainId, user, timestamp). The contract's openSession does not
+	// look at the user, so someone on the way could pass on an approval of his own.
+	if a := typedMsg.Approval; len(a) != 128 || common.BytesToHash(a[:32]) != bidID || common.BytesToAddress(a[64:96]) != user {
+		return nil, lib.WrapError(ErrInvalidResponse, fmt.Errorf("the approval is for another user or bid"))
 	}
 
 	err = p.sessionStorage.AddUser(&storages.User{
@@ -620,6 +634,9 @@ func (p *ProxyServiceSender) CallAgentTool(ctx context.Context, sessionID common
 	if isExpired {
 		return "", ErrSessionExpired
 	}
+	if p.isRelayed(session) {
+		return "", ErrRelayChatOnly
+	}
 
 	provider, err := p.sessionStorage.GetUser(session.ProviderAddr().Hex())
 	if err != nil {
@@ -698,6 +715,9 @@ func (p *ProxyServiceSender) GetAgentTools(ctx context.Context, sessionID common
 	isExpired := session.EndsAt().Int64()-time.Now().Unix() < 0
 	if isExpired {
 		return "", ErrSessionExpired
+	}
+	if p.isRelayed(session) {
+		return "", ErrRelayChatOnly
 	}
 
 	provider, err := p.sessionStorage.GetUser(session.ProviderAddr().Hex())
@@ -850,8 +870,21 @@ func (p *ProxyServiceSender) validateMsgSignatureAddr(result any, signature lib.
 	return p.morRPC.VerifySignatureAddr(result, signature, providerAddr, p.log)
 }
 
-// validateSession checks if a session is valid and returns session and provider information
+// validateSession is loadSession for a request whose content goes to the
+// provider. A session served through a NEAR relay must not send any.
 func (p *ProxyServiceSender) validateSession(ctx context.Context, sessionID common.Hash) (*sessionrepo.SessionModel, *storages.User, error) {
+	session, provider, err := p.loadSession(ctx, sessionID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if p.isRelayed(session) {
+		return nil, nil, ErrRelayChatOnly
+	}
+	return session, provider, nil
+}
+
+// loadSession checks if a session is valid and returns session and provider information
+func (p *ProxyServiceSender) loadSession(ctx context.Context, sessionID common.Hash) (*sessionrepo.SessionModel, *storages.User, error) {
 	log := p.log.With("request_id", lib.RequestIDFromContext(ctx), "session_id", sessionID.Hex())
 
 	// Get session and verify it exists
@@ -983,9 +1016,12 @@ func (p *ProxyServiceSender) SendPromptV2(ctx context.Context, sessionID common.
 	log := p.log.With("request_id", requestID, "session_id", sessionID.Hex())
 
 	// Validate session and get provider
-	session, provider, err := p.validateSession(ctx, sessionID)
+	session, provider, err := p.loadSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
+	}
+	if p.isRelayed(session) {
+		return nil, p.sendRelayedPrompt(ctx, sessionID, provider, prompt, cb)
 	}
 
 	if err := p.verifyTEEAttestation(ctx, provider.Url, provider.Addr, session.IsTee()); err != nil {

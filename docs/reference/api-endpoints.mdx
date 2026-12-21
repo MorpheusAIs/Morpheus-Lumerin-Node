@@ -3,7 +3,7 @@ title: "API endpoints (selected)"
 description: "Hand-picked, prose-explained endpoints of the proxy-router HTTP API. Full schema lives in the repo at proxy-router/docs/swagger.yaml."
 audience: ["developer", "prosumer", "provider-full", "provider-resale"]
 product: ["proxy-router"]
-last_verified: "2026-12-04"
+last_verified: "2026-12-20"
 source: "docs/proxy-router-api-endpoints.md"
 ---
 
@@ -316,6 +316,40 @@ curl --location 'http://localhost:8084/blockchain/sessions/0xf343b654cc8a21d0666
 Response includes the on-chain transaction hash.
 
 **Note on refunds:** **unused** stake is `safeTransfer`'d back in this same transaction. The **used stipend** may be parked in `userStakesOnHold` with `releaseAt = startOfTheDay(min(closedAt, endsAt)) + 1 day` — including same-day natural/late close. Call `withdrawUserStakes` (below) after the timelock. See [Sessions: stake, close, claim](/concepts/sessions-stake-close-recover).
+
+---
+
+## Session TEE status
+
+`GET /proxy/sessions/:id/tee` — permission `chat`
+
+Returns how your node opened the session and, for a session served through a [NEAR relay](/providers/full/near-backend), which model gave the last answer and whether its receipt was verified.
+
+```bash
+curl 'http://localhost:8082/proxy/sessions/0x…/tee' \
+  --header 'Authorization: Basic YWRtaW46YWRtaW4='
+```
+
+```json
+{
+  "teeMode": "near-ohttp",
+  "servedModel": "z-ai/glm-5.3-flash",
+  "lastReply": { "id": "chatcmpl-…", "receipt": "verified" }
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `teeMode` | `near-ohttp`: opened through a NEAR relay. `secretvm`: opened the regular way, with a check of the provider's SecretVM. `none`: opened in the ordinary way, without a TEE check: with [`POST /proxy/sessions/initiate`](/providers/full/near-backend#which-consumers-can-use-it), or on a model without the `tee` tag that the provider relayed before. Empty: not a TEE session, or this node does not know, for example because another device or an older release opened it. Only with `near-ohttp` do the prompts go through NEAR |
+| `servedModel` | The NEAR model id of the last answer. Only on a NEAR session, and only after the first answer |
+| `lastReply.id` | The completion id of the last answer. Absent while the receipt is `pending` |
+| `lastReply.receipt` | `pending`, `verified`, `unverified` (no receipt could be checked, or the node stopped before the check ended) or `failed` (the receipt is wrong) |
+
+The receipt is checked after the answer has arrived, for up to 20 seconds. Poll until it is no longer `pending`. After `failed` the session refuses every further prompt, also after a restart: close it and open a new one.
+
+Errors: `400` the id is not 32 bytes of hex, `404` unknown session or a release without this endpoint.
+
+On a NEAR session only `POST /v1/chat/completions` works. The other content endpoints answer with an error. What else is different: [Models served through NEAR](/consumers/chat#models-served-through-near).
 
 ---
 

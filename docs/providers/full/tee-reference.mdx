@@ -3,7 +3,7 @@ title: "TEE reference"
 description: "Build-time baked-in config, RTMR3 attestation, cosign image/manifest verification, and consumer-side verification steps for the -tee proxy-router image."
 audience: ["provider-full", "developer", "consumer"]
 product: ["proxy-router"]
-last_verified: "v7.9.0"
+last_verified: "2026-12-20"
 source: "docs/02.3-proxy-router-tee.md"
 ---
 
@@ -302,6 +302,28 @@ The attest-tool output should match `measurements.intel_tdx.rtmr3`; the dstack o
 ## What this guarantees (and what it does not)
 
 See the conceptual breakdown in [TEE overview](/concepts/tee-overview), which mirrors and summarizes the per-phase guarantees and remaining gaps documented here.
+
+## NEAR relay messages (MOR-RPC)
+
+Everything above is about SecretVM. A [NEAR relay](/providers/full/near-backend) model needs no SecretVM and no `-tee` image. The consumer's proxy-router verifies NEAR AI Cloud and sends encrypted bytes through the P-Node. This section is for developers who work with MOR-RPC, the protocol between the two proxy-routers on `:3333`.
+
+The P-Node relays a `near-relay` model of its models-config only if the on-chain model carries the `tee` tag, or as long as the P-Node has not been able to read the tags since it started. It reads them again for every `session.request`, and otherwise every 10 minutes. The pong and `network.relay.describe` answer from the last reading, so after a tag change they follow within 10 minutes, or at the next `session.request`. When the chain does not answer, the last reading counts. A `near-relay` model without the tag is an ordinary model, and the messages below treat it like any other model.
+
+| Method | Signed | What the P-Node does |
+|---|---|---|
+| `network.relay.describe` | Answer, by the provider's key | Says whether it relays the model in `modelid`. `scheme` is `near-ohttp`, or empty if it serves the model in another way, a `near-relay` model without the `tee` tag included. A model that is not in its models-config gets an error instead. `upstream` is the NEAR model id |
+| `network.relay` | No | Posts `body` to `https://cloud-api.near.ai/ohttp` **without** an API key and returns the answer. The consumer fetches the model's proofs this way. Limited to 1 minute |
+| `session.relay` | Request, by the session user's key | Checks the session, the signature and that the P-Node relays the session's model, then posts `body` to the same URL **with** the model's API key. It carries chats and receipts, one at a time per session. Limited to 30 minutes |
+
+- `body` is an OHTTP request in base64. The P-Node cannot open it.
+- Both relay methods answer with a row of results on the same connection: first `{"status":200}`, then `{"chunk":"<base64>"}` for every piece as it arrives. With any other status, that one result is the whole answer. The consumer keeps the connection open until then: closing it cancels the request.
+- A node that relays no model refuses `network.relay`, and answers `describe` with an empty `scheme` for the models that it serves.
+- The proof of NEAR's gateway, and the encryption key config that the gateway signs, do not go through the P-Node. The consumer fetches them from `cloud-api.near.ai` directly. It also fetches the model's proofs there, to compare the machines with those from `network.relay`.
+
+Two existing messages have a new field. Both are left out for every model that the P-Node does not relay:
+
+- `session.request` carries `"relay": "near-ohttp"`. A model that the P-Node relays is refused without it, and any other model is refused with it.
+- A ping answer carries `relayStatus` for a model that the P-Node relays. It holds the same value as `status`, the model's real health, and marks the model as relayed. Without a health report, for example with health checks turned off, both are `skipped`. See [Model health](/providers/full/model-health#reading-the-report).
 
 ## Upgrading SecretVM artifacts
 

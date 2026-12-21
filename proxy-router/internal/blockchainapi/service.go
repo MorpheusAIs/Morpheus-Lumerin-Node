@@ -19,6 +19,7 @@ import (
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/blockchainapi/structs"
 	i "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/interfaces"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/lib"
+	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/nearrelay"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/proxyapi"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/rating"
 	m "github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/repositories/contracts/bindings/marketplace"
@@ -452,15 +453,15 @@ func (s *BlockchainService) OpenSession(ctx context.Context, approval, approvalS
 			return common.Hash{}, "", err
 		}
 	}
-	return s.openSessionFunded(ctx, approval, approvalSig, stake, directPayment, source, !fromPool, agentUsername, isTee)
+	return s.openSessionFunded(ctx, approval, approvalSig, stake, directPayment, source, !fromPool, agentUsername, isTee, s.proxyService.ApprovalTeeMode(approval))
 }
 
 // openSessionFunded sends an open from source under one wallet lock and one
 // agent hold. auto marks a source the router chose itself: when a pool open
 // finds at send time that the pool can no longer draw the stake, the open is
 // sent again from the wallet with the same approval, which the contract marks
-// used only on success.
-func (s *BlockchainService) openSessionFunded(ctx context.Context, approval, approvalSig []byte, stake *big.Int, directPayment bool, source structs.FundingSource, auto bool, agentUsername string, isTee bool) (common.Hash, structs.FundingSource, error) {
+// used only on success. teeMode is how the session is opened (see storages.Session).
+func (s *BlockchainService) openSessionFunded(ctx context.Context, approval, approvalSig []byte, stake *big.Int, directPayment bool, source structs.FundingSource, auto bool, agentUsername string, isTee bool, teeMode string) (common.Hash, structs.FundingSource, error) {
 	unlock, lockErr := lib.GatewayWalletLock(ctx)
 	if lockErr != nil {
 		return common.Hash{}, "", lockErr
@@ -545,6 +546,7 @@ func (s *BlockchainService) openSessionFunded(ctx context.Context, approval, app
 
 	session.SetAgentUsername(agentUsername)
 	session.SetIsTee(isTee)
+	session.SetTeeMode(teeMode)
 
 	err = s.sessionRepo.SaveSession(ctx, session)
 	if err != nil {
@@ -1718,7 +1720,7 @@ func (s *BlockchainService) openSessionByModelID(ctx context.Context, modelID co
 	}
 
 	if policy != HealthPolicyPermissive {
-		classes, details := s.candidateModelHealth(ctx, candidates, modelID)
+		classes, details := s.candidateModelHealth(ctx, candidates, modelID, isTee)
 		keep, permissiveFallback := applyHealthPolicy(policy, classes)
 		if permissiveFallback {
 			log.Infof("health policy preferred: no provider reports model %s as healthy or degraded, falling back to permissive for this open", modelID)
@@ -1744,6 +1746,12 @@ func (s *BlockchainService) openSessionByModelID(ctx context.Context, modelID co
 			return common.Hash{}, "", err
 		}
 	}
+	// Verifying NEAR through a provider can take minutes, so one through which it
+	// has just failed goes last.
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return !s.proxyService.RelayFailedRecently(candidates[i].Bid.Provider, modelID) &&
+			s.proxyService.RelayFailedRecently(candidates[j].Bid.Provider, modelID)
+	})
 	// short stays true while every provider tried failed because no funding
 	// source can cover its stake; the open then fails as a shortfall rather
 	// than as an unreachable market.
@@ -2036,12 +2044,41 @@ func (s *BlockchainService) tryOpenSession(ctx context.Context, bid *structs.Bid
 		log.Warnf("provider %s healthcheck ping failed: %s", bid.Provider, err)
 		return common.Hash{}, "", true, lib.WrapError(ErrProviderUnreachable, err)
 	}
-	if status := blockingModelHealthStatus(models, bid.ModelAgentId); status != "" {
+	canRelay := s.proxyService.CanRelay(bid.Provider, bid.ModelAgentId, isTeeSession)
+	if status := blockingModelHealthStatus(models, bid.ModelAgentId, canRelay); status != "" {
 		log.Warnf("provider %s reports model %s as %s, skipping", bid.Provider, bid.ModelAgentId, status)
 		return common.Hash{}, "", true, lib.WrapError(ErrProviderModelUnhealthy, fmt.Errorf("model %s status: %s", bid.ModelAgentId, status))
 	}
 
-	if isTeeSession && s.attestationVerifier != nil {
+	relay, teeMode := "", ""
+	recorded := s.proxyService.CanRelay(bid.Provider, bid.ModelAgentId, false)
+	if canRelay {
+		relayed, err := s.proxyService.PrepareRelay(ctx, provider.Endpoint, bid.Provider, bid.ModelAgentId, relayStatusIn(models, bid.ModelAgentId) != "")
+		if err != nil {
+			log.Warnf("NEAR relay of provider %s cannot be used: %s", bid.Provider, err)
+			return common.Hash{}, "", true, fmt.Errorf("NEAR relay: %w", err)
+		}
+		if relayed {
+			log.Infof("NEAR verified through the relay of provider %s", bid.Provider)
+			isTeeSession = true
+			relay, teeMode = nearrelay.Scheme, nearrelay.Scheme
+		} else {
+			// The caller reads the tags only when it attests, so a model that is
+			// not known as tee has them read here.
+			var tags []string
+			var tagsErr error
+			if !isTeeSession {
+				model, err := s.modelRegistry.GetModelById(ctx, bid.ModelAgentId)
+				if err == nil {
+					tags = model.Tags
+				}
+				tagsErr = err
+			}
+			isTeeSession, teeMode = notRelayedTeeMode(isTeeSession, tags, tagsErr)
+		}
+	}
+
+	if isTeeSession && relay == "" && s.attestationVerifier != nil {
 		if err := s.attestationVerifier.VerifyProviderQuick(ctx, provider.Endpoint, bid.Provider.Hex(), true); err != nil {
 			log.Warnf("TEE attestation failed for provider %s: %s", bid.Provider, err)
 			return common.Hash{}, "", true, fmt.Errorf("TEE attestation failed: %w", err)
@@ -2090,19 +2127,37 @@ func (s *BlockchainService) tryOpenSession(ctx context.Context, bid *structs.Bid
 		"amountTransferred": amountTransferred.String(),
 	})
 
-	initRes, err := s.proxyService.InitiateSession(ctx, userAddr, bid.Provider, amountTransferred, bid.Id, provider.Endpoint)
+	initRes, err := s.proxyService.InitiateSession(ctx, userAddr, bid.Provider, amountTransferred, bid.Id, provider.Endpoint, relay)
 	if err != nil {
 		return common.Hash{}, "", true, lib.WrapError(ErrInitSession, err)
+	}
+	// Another open may have learned meanwhile that the provider relays the model.
+	// Then this approval can be one for that open, which someone has held back.
+	if relay == "" && !recorded && s.proxyService.CanRelay(bid.Provider, bid.ModelAgentId, false) {
+		return common.Hash{}, "", true, errors.New("NEAR relay: the provider has meanwhile signed that it relays this model, open the session again")
 	}
 
 	// An automatic pool open falls back to the wallet with this approval; it
 	// never asks the provider again, so one approval opens at most one session.
-	hash, source, err := s.openSessionFunded(ctx, initRes.Approval, initRes.ApprovalSig, amountTransferred, directPayment, source, funding.pool == nil, agentUsername, isTeeSession)
+	hash, source, err := s.openSessionFunded(ctx, initRes.Approval, initRes.ApprovalSig, amountTransferred, directPayment, source, funding.pool == nil, agentUsername, isTeeSession, teeMode)
 	if err != nil {
 		return common.Hash{}, "", false, err
 	}
 
 	return hash, source, false, nil
+}
+
+// notRelayedTeeMode decides how a session is opened when the provider does not
+// relay a model that it may relay: a TEE one, or one it relayed before. tags and
+// tagsErr are a fresh read of the model's tags. A model with the tee tag, or
+// whose tags cannot be read, is attested. One without the tag is an ordinary
+// session, and its mode keeps the relay record from forcing its prompts through
+// a relay.
+func notRelayedTeeMode(isTeeSession bool, tags []string, tagsErr error) (bool, string) {
+	if isTeeSession || tagsErr != nil || IsTeeModel(tags) {
+		return true, sessionrepo.TeeModeSecretVM
+	}
+	return false, sessionrepo.TeeModeNone
 }
 
 // modelHealthClass is the consumer-side classification of a provider's model
@@ -2131,22 +2186,44 @@ const (
 // classifyModelHealth maps the provider's model health self-report (from the
 // healthcheck pong) to its consumer-side class for the given model, along
 // with the raw reported status (empty when the model has no report).
-func classifyModelHealth(models []system.ModelHealthReport, modelID common.Hash) (modelHealthClass, string) {
+//
+// A model that the provider serves only through a NEAR relay carries a relay
+// mark. canRelay makes its status count; without it the model is blocked as
+// tee_unverified.
+func classifyModelHealth(models []system.ModelHealthReport, modelID common.Hash, canRelay bool) (modelHealthClass, string) {
 	for _, report := range models {
 		if !strings.EqualFold(report.ModelID, modelID.Hex()) {
 			continue
 		}
-		switch report.Status {
-		case system.ModelHealthStatusHealthy:
-			return modelHealthHealthy, report.Status
-		case system.ModelHealthStatusDegraded:
-			return modelHealthDegraded, report.Status
-		case system.ModelHealthStatusUnhealthy, system.ModelHealthStatusTeeUnverified, system.ModelHealthStatusNoModel:
-			return modelHealthBlocked, report.Status
+		status := report.Status
+		if report.RelayStatus != "" {
+			if !canRelay {
+				return modelHealthBlocked, system.ModelHealthStatusTeeUnverified
+			}
+			status = report.RelayStatus
 		}
-		return modelHealthUnknown, report.Status
+		switch status {
+		case system.ModelHealthStatusHealthy:
+			return modelHealthHealthy, status
+		case system.ModelHealthStatusDegraded:
+			return modelHealthDegraded, status
+		case system.ModelHealthStatusUnhealthy, system.ModelHealthStatusTeeUnverified, system.ModelHealthStatusNoModel:
+			return modelHealthBlocked, status
+		}
+		return modelHealthUnknown, status
 	}
 	return modelHealthUnknown, ""
+}
+
+// relayStatusIn returns the NEAR relay mark that a provider's pong carries for
+// modelID, empty if there is none.
+func relayStatusIn(models []system.ModelHealthReport, modelID common.Hash) string {
+	for _, report := range models {
+		if strings.EqualFold(report.ModelID, modelID.Hex()) {
+			return report.RelayStatus
+		}
+	}
+	return ""
 }
 
 // blockingModelHealthStatus inspects the provider's model health self-report
@@ -2158,8 +2235,8 @@ func classifyModelHealth(models []system.ModelHealthReport, modelID common.Hash)
 // provider or health checks disabled), since absence of data is not evidence
 // of failure. This is the permissive baseline gate applied on every attempt
 // regardless of the configured session health policy.
-func blockingModelHealthStatus(models []system.ModelHealthReport, modelID common.Hash) string {
-	class, status := classifyModelHealth(models, modelID)
+func blockingModelHealthStatus(models []system.ModelHealthReport, modelID common.Hash, canRelay bool) string {
+	class, status := classifyModelHealth(models, modelID, canRelay)
 	if class == modelHealthBlocked {
 		return status
 	}
@@ -2206,7 +2283,7 @@ func applyHealthPolicy(policy string, classes []modelHealthClass) (keep []bool, 
 // human-readable details (reported status or ping error) aligned with
 // candidates. Used only for the preferred and strict policies; permissive
 // keeps relying on the per-attempt ping inside tryOpenSession.
-func (s *BlockchainService) candidateModelHealth(ctx context.Context, candidates []structs.ScoredBid, modelID common.Hash) ([]modelHealthClass, []string) {
+func (s *BlockchainService) candidateModelHealth(ctx context.Context, candidates []structs.ScoredBid, modelID common.Hash, isTee bool) ([]modelHealthClass, []string) {
 	classes := make([]modelHealthClass, len(candidates))
 	details := make([]string, len(candidates))
 
@@ -2233,7 +2310,7 @@ func (s *BlockchainService) candidateModelHealth(ctx context.Context, candidates
 				return
 			}
 
-			class, status := classifyModelHealth(models, modelID)
+			class, status := classifyModelHealth(models, modelID, s.proxyService.CanRelay(providerAddr, modelID, isTee))
 			classes[i] = class
 			if status == "" {
 				status = "no health report for model"

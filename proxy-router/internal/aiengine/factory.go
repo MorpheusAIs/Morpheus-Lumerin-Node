@@ -12,7 +12,7 @@ import (
 // adapters that support it (currently openai and claudeai). Pass nil for default behavior.
 func ApiAdapterFactory(apiType string, modelName string, url string, apikey string, parameters ModelParameters, llmTimeout time.Duration, log lib.ILogger, httpClient *http.Client) (AIEngineStream, bool) {
 	switch apiType {
-	case API_TYPE_OPENAI:
+	case API_TYPE_OPENAI, API_TYPE_NEAR_RELAY:
 		return NewOpenAIEngine(modelName, url, apikey, parameters, llmTimeout, log, httpClient), true
 	case API_TYPE_PRODIA_SD:
 		return NewProdiaSDEngine(modelName, url, apikey, log), true
