@@ -18,6 +18,7 @@ import (
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/config"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/interfaces"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/lib"
+	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/nearai"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/proxyapi"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/rating"
 	"github.com/MorpheusAIs/Morpheus-Lumerin-Node/proxy-router/internal/repositories/ethclient"
@@ -202,6 +203,8 @@ func NewSDK(cfg Config) (*SDK, error) {
 	// Authenticate contract providers (e.g. custody contracts) by their on-chain
 	// owner(), matching SessionSettlement._isValidProviderReceipt's contract-owner branch.
 	proxySender.SetProviderAuthResolver(proxyapi.NewProviderAuthResolver(ethClient))
+	// Let the embedded SDK use NEAR relays, as cmd does.
+	proxySender.SetNearClient(nearai.NewClient(log.Named("NEAR")))
 
 	explorer := blockchainapi.NewBlockscoutApiV2Client(cfg.BlockscoutURL, log.Named("INDEXER"))
 

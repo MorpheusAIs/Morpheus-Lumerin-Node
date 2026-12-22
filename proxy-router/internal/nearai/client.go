@@ -4,8 +4,9 @@
 // attested model key and checks the model-signed receipt of the reply. For the
 // provider's health check it reads NEAR's catalog of models.
 //
-// It is the only package that imports the NEAR SDK. It is wired in cmd only,
-// so the SDK stays out of everything the mobile build links.
+// It is the only package that imports the NEAR SDK. It is wired in cmd and in
+// mobile.NewSDK, so the mobile build links the SDK as well. Keeping it out of
+// the mobile build was a scoping decision that has since been lifted on purpose.
 package nearai
 
 import (
