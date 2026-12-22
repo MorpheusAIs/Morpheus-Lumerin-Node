@@ -54,7 +54,7 @@ C-Node ──encrypted──▶ P-Node (any machine) ──same bytes──▶ N
 - The consumer's node compares the machines that serve the model with the ones that NEAR shows it directly. For now the values to compare with come from NEAR itself, so this does not protect against a compromised NEAR gateway: see the [limits](/providers/full/near-backend#limits).
 - Phase 1 and Phase 2 do not run. There is no SecretVM in this path to check.
 - The model signs a receipt for every answer, and the consumer's node checks it.
-- **The consumer needs a release with NEAR support.** Older releases and mobile apps cannot use these models. They may try such a bid, but the attempt fails before any MOR is locked.
+- **The consumer needs a release with NEAR support.** Older releases cannot use these models, and neither can mobile apps built on an embedded SDK without this support. Newer mobile apps can use them once their embedded SDK includes the NEAR wiring. Without it, a consumer may try such a bid, but the attempt fails before any MOR is locked.
 - If a check fails, the request fails. The prompt is not sent in another way.
 
 The provider decides which path a model uses, and the consumer's node follows it without any setting. [`GET /proxy/sessions/{id}/tee`](/reference/api-endpoints#session-tee-status) shows which path a session took. Setup, what stays visible and the limits: [NEAR AI Cloud relay](/providers/full/near-backend).
