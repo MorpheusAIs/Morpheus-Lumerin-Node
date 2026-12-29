@@ -2009,7 +2009,7 @@ func (s *BlockchainService) EstimateOpenSessionStake(ctx context.Context, modelI
 // GetSessionDurationBounds reports the shortest and longest session the
 // deployed contract accepts.
 func (s *BlockchainService) GetSessionDurationBounds(ctx context.Context) (*structs.SessionDurationBounds, error) {
-	minSeconds, err := s.sessionRouter.GetMinSessionDuration(ctx)
+	min, err := s.minSessionDuration(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2018,7 +2018,7 @@ func (s *BlockchainService) GetSessionDurationBounds(ctx context.Context) (*stru
 		return nil, err
 	}
 	return &structs.SessionDurationBounds{
-		MinSeconds: minSeconds.String(),
+		MinSeconds: min.String(),
 		MaxSeconds: maxSeconds.String(),
 	}, nil
 }
