@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"strings"
 	"sync"
 
@@ -31,14 +32,27 @@ func videoGuideIn(models []system.ModelHealthReport, modelID common.Hash) *video
 // diamond that does not expose the getter.
 const videoDefaultMinSessionSeconds = 300
 
+// minSessionDuration returns the contract's minimum session duration, or 300
+// when the selector is not registered.
+func (s *BlockchainService) minSessionDuration(ctx context.Context) (*big.Int, error) {
+	v, err := s.sessionRouter.GetMinSessionDuration(ctx)
+	if err != nil {
+		if lib.IsSelectorNotRegistered(err) {
+			return big.NewInt(videoDefaultMinSessionSeconds), nil
+		}
+		return nil, err
+	}
+	return v, nil
+}
+
 // VideoSessionBounds is the contract's shortest and longest session. A getter
 // the diamond does not route (seen on Base Sepolia) leaves the contract
 // minimum, or no maximum; any other read error is returned.
 func (s *BlockchainService) VideoSessionBounds(ctx context.Context) (int64, int64, error) {
 	var minSeconds, maxSeconds int64 = videoDefaultMinSessionSeconds, 0
-	if v, err := s.sessionRouter.GetMinSessionDuration(ctx); err == nil {
+	if v, err := s.minSessionDuration(ctx); err == nil {
 		minSeconds = v.Int64()
-	} else if !lib.IsSelectorNotRegistered(err) {
+	} else {
 		return 0, 0, err
 	}
 	if v, err := s.sessionRouter.GetMaxSessionDuration(ctx); err == nil {
